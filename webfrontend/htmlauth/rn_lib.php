@@ -59,6 +59,7 @@ require_once __DIR__ . '/meldung.php';     // Statusmeldungen an SignalBot (seit
  * anderen Linien. Liegt neben dieser Datei; die Beschreibung dieser Linie steht in
  * rn_sicherung_beschreibung(). */
 require_once __DIR__ . '/sicherung.php';
+require_once __DIR__ . '/schaubild.php';
 require_once __DIR__ . '/uhrabgleich.php';   // gemeinsames Uhrmodul (Frage 95), Abschrift von Werkzeuge/gemeinsam/uhrabgleich.php
 
 function rn_lbhome()
@@ -553,6 +554,7 @@ function rn_vorgaben()
     /* Gruppe 40 (2.1.20): Gateway V2, Befehlsbruecke, Endpunkt-Haken, Heimzone,
      * Vorklimatisierung, SignalBot, Ankunft und Ladekosten - alles, was etwas
      * ausloest, ab Werk aus (rn_vorgaben_2120()). */
+    foreach (schaubild_vorgaben() as $k => $w) { $v['schaubild_' . $k] = (string) $w; }
     return array_merge($v, rn_vorgaben_2120());
 }
 
@@ -2984,7 +2986,7 @@ function rn_sicherung_beschreibung()
 {
     $p = rn_paths(false);
     $sprech = rn_ansage_tokenfelder();
-    $spaet = array_merge(rn_ansage_neue_schluessel(), rn_neue_schluessel_2120(), array('tts_ziele'),
+    $spaet = array_merge(rn_ansage_neue_schluessel(), rn_neue_schluessel_2120(), array('tts_ziele', 'schaubild_takt', 'schaubild_steuern'),
                          rn_neue_schluessel_2135());
     $text = function ($w) { return (string) $w; };
     $schluessel = array();
@@ -3780,6 +3782,8 @@ function rn_wert_pruefen($k, $w)
      * Anfuehrungszeichen. Geprueft vom Modul mit der Modusliste dieser Linie (ansage_wert_pruefen, Schluessel ziele).
      * Ohne diesen Zweig wies die Zeichenpruefung darunter jede Liste ab - beim Speichern (Sicherheitsnetz im Handler)
      * und beim Zurueckspielen. Eine zuerst geladene aeltere Abschrift kennt die Liste nicht. */
+    if ($k === 'schaubild_takt') { return schaubild_block_ok(array('takt' => $w)); }
+    if ($k === 'schaubild_steuern') { return schaubild_block_ok(array('steuern' => $w)); }
     if ($k === 'ansage_token_herkunft') { return $w === '' || is_array(json_decode($w, true)); }     // 2.1.24
     if ($k === 'ansage_tafel_ein') { return $w === '0' || $w === '1'; }
     if ($k === 'ansage_tafel_namen') { return ansage_tafel_namen_ok($w); }
@@ -6454,24 +6458,6 @@ function rn_meld_aus_cfg($cfg)
     $h = array('bl' => $j('signal_bl'), 'csf' => $j('signal_csf'), 'kabel' => $j('signal_kabel'),
                'vorklima' => ($j('signal_bl') || $j('signal_csf')) ? 1 : 0);
     return array('ein' => max($h) ? 1 : 0, 'haken' => $h, 'sperre_min' => defined('MELD_SPERRE_VORGABE') ? MELD_SPERRE_VORGABE : 60);
-}
-
-/** Die Nutzlast {"text", "dringend"} (sg_plugin_nachricht() in SignalBot 0.9.30), hoechstens RN_SIGNAL_MAX Byte. Rein. */
-function rn_signal_nutzlast($text, $dringend)
-{
-    $t = (string) $text;
-    if (function_exists('mb_check_encoding') && !mb_check_encoding($t, 'UTF-8')) {
-        $t = function_exists('mb_convert_encoding') ? (string) mb_convert_encoding($t, 'UTF-8', 'ISO-8859-1') : '';
-    }
-    $flags = JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES;
-    $d = $dringend ? 1 : 0;
-    $js = json_encode(array('text' => $t, 'dringend' => $d), $flags);
-    while ($js !== false && strlen($js) > RN_SIGNAL_MAX && $t !== '') {
-        $t = function_exists('mb_substr') ? mb_substr($t, 0, max(0, (int) (mb_strlen($t, 'UTF-8') * 0.9) - 1), 'UTF-8')
-                                          : substr($t, 0, (int) (strlen($t) * 0.9));
-        $js = json_encode(array('text' => $t . '…', 'dringend' => $d), $flags);
-    }
-    return $js === false ? '' : $js;
 }
 
 /**

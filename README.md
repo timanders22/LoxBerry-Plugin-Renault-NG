@@ -1,6 +1,6 @@
 # LoxBerry-Plugin: Renault NG
 
-Version 2.1.46 · LoxBerry ab 3.0 · PHP 7.4 und 8.x · an keiner Anlage gemessen
+Version 2.1.47 · LoxBerry ab 3.0 · PHP 7.4 und 8.x · an keiner Anlage gemessen
 
 Verbindet Renault-Elektrofahrzeuge (Zoe PH1/PH2, Twingo Electric u. a.) mit dem
 Loxone Miniserver – über den LoxBerry. Batteriestand, Reichweite, Ladestatus,
@@ -13,6 +13,13 @@ das seinerseits auf [ZoePHP](https://github.com/db-EV/ZoePHP) von db-EV
 aufbaut. Apache-Lizenz 2.0; die Liste der Änderungen steht in `NOTICE`.
 
 ---
+
+## Neu in 2.1.47
+
+- **Neu – Reiter Schaubild:** Er zeigt jedes Fahrzeug mit Ladekabel, Kilometerstand und Temperaturen, den Ladestand mit Reichweite, den Verlauf der letzten sieben Tage und die Ladevorgänge als Zeitleiste. Den Verlauf gibt es nur mit der Aufzeichnung in `database.csv`, die Ladevorgänge nur mit der Preisquelle; Türen, Fenster und Schlösser fragt das Plugin nicht ab. Zieltemperatur, Meldeschwelle und eine eingetragene Ladegrenze lassen sich dort einstellen. Schalten aus dem Schaubild ist ab Werk aus, „Befehle aus Loxone dürfen schalten“ gilt weiter; der Probelauf zeigt, was gesendet würde. Darunter stehen die letzten 20 Befehle mit Quelle und Ergebnis.
+- Beschriftungen sind mit ihrem Eingabefeld verbunden: Ein Klick auf den Text setzt den Cursor in das Feld, und ein Vorleseprogramm nennt es.
+- Kommt ein Eingabewert als Liste statt als Text, antwortet das Plugin mit „400“ und einer Erklärung statt mit einer PHP-Meldung.
+- Reiter *Test*: Ist ein Eintrag der Sprachausgabe ungültig, nennt die Prüfzeile ihn samt Grund. Bisher stand dort nur, dass die Ansage aus ist.
 
 ## Neu in 2.1.46
 

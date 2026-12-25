@@ -7,6 +7,9 @@
  * webfrontend/html/index.php entgegen (mit Token, ohne Anmeldung).
  */
 
+require_once __DIR__ . '/eingaben.php';
+eingaben_pruefen(array('tts_ziel_art' => 1, 'tts_ziel_ein' => 1, 'tts_ziel_laut' => 1, 'tts_ziel_loeschen' => 1,
+    'tts_ziel_sprache' => 1, 'tts_ziel_wo' => 1));
 error_reporting(E_ALL & ~E_DEPRECATED & ~E_NOTICE);
 
 require_once 'loxberry_web.php';
@@ -201,6 +204,7 @@ $rn_eingaben_post = null;   // X-2: was mit der Einmalmeldung zurueckreist
  * ---------------------------------------------------------------- */
 $rn_reiter = array(
     'settings' => 'REITER.EINSTELLUNGEN',
+    'schaubild' => 'SCHAUBILD.REITER',
     'mqtt'     => null,                    // Eigenname, wird nicht uebersetzt
     'loxone'   => 'REITER.LOXONE',
     'test'     => 'REITER.TEST',
@@ -237,6 +241,9 @@ if ($rn_cfg['aktionstoken'] === '') {
     }
 }
 
+$rn_sb = require __DIR__ . '/schaubild_linie.php';
+$rn_sb_felder = '<input data-role="none" type="hidden" name="activetab" value="tab-schaubild"><input data-role="none" type="hidden" name="formtoken" value="' . rn_e(rn_formtoken($rn_cfg)) . '">';
+if ((isset($_SERVER['REQUEST_METHOD']) ? $_SERVER['REQUEST_METHOD'] : 'GET') !== 'POST') { schaubild_abruf($rn_sb, $rn_sb_felder); }
 /* Die Einmalmeldung des vorigen POST (Befund U1, PRG): nur beim GET gelesen,
  * dabei geloescht, aelter als 120 s verworfen (rn_einmal_lesen()). */
 $rn_test_titel = '';
@@ -1030,6 +1037,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['rn_zurueck'])) {
     }
 }
 
+if (isset($_POST['sb_tun'])) {
+    list($rn_sb_ok, $rn_sb_satz) = schaubild_absenden($rn_sb, $_POST);
+    if ($rn_sb_ok) { $rn_meldung = rn_e($rn_sb_satz); } else { $rn_misslungen[] = rn_e($rn_sb_satz); }
+    $rn_cfg = rn_config_read();
+    $rn_tab = 'tab-schaubild';
+}
+
 /* ==================================================================
  * PRG: JEDER POST ENDET MIT EINER UMLEITUNG (Befund U1, Regeln/04)
  * ==================================================================
@@ -1121,7 +1135,14 @@ LBWeb::lbheader(plugin_kopftitel($template_title, __DIR__), $helplink, $helptemp
 .sm-vorschau { background: #f4f4f4; border: 1px solid #ccc; padding: 10px;
     font-family: monospace; white-space: pre-wrap; font-size: 0.86em; overflow: auto; margin: 8px 0; }
 .sm-knopfreihe { display: flex; flex-wrap: wrap; gap: 10px; margin: 10px 0 4px; align-items: stretch; }
-.sm-knopfreihe form { margin: 0; display: flex; }
+.sm-knopfreihe form { margin: 0; display: flex; flex-wrap: wrap; gap: 10px; max-width: 100%; }
+.sm-knopfreihe form > label, .sm-knopfreihe form > input { align-self: center; }
+@media (max-width: 640px) {
+    .sm-wrap .sm-knopfreihe .sm-btn, .sm-wrap a.sm-btn, .sm-wrap button.sm-btn { min-width: 0; max-width: 100%; box-sizing: border-box; white-space: normal; flex-shrink: 1; }
+    .sm-wrap select[data-role], .sm-wrap textarea[data-role], .sm-wrap input[data-role] { max-width: 100%; box-sizing: border-box; }
+    .sm-wrap label { white-space: normal; }
+    .sm-wrap code, .sm-wrap .sm-mono { overflow-wrap: anywhere; }
+}
 /* LoxBerry bringt jQuery Mobile mit. Das formatiert JEDES Knopf-Element mit
    eigenem Hintergrund UND eigenen Hover-Regeln. Ohne !important steht weisse
    Schrift auf hellgrauem Grund - und beim Ueberfahren weiss auf weiss. Die
@@ -1255,6 +1276,7 @@ $rn_kauto = $rn_broker ? rn_t($rn_broker['autostart'] ? 'ALLG.EIN' : 'ALLG.AUS')
      uebereinstimmen; der Reiter Test misst das nach. -->
 <div class="sm-tabs">
   <a class="sm-tab<?php echo $rn_tab === 'tab-settings' ? ' sm-active' : ''; ?>" data-ziel="tab-settings" href="index.php?form=settings"><?php echo rn_e(rn_t('REITER.EINSTELLUNGEN')); ?></a>
+  <a class="sm-tab<?php echo $rn_tab === 'tab-schaubild' ? ' sm-active' : ''; ?>" data-ziel="tab-schaubild" href="index.php?form=schaubild"><?php echo rn_e(rn_t('SCHAUBILD.REITER')); ?></a>
   <a class="sm-tab<?php echo $rn_tab === 'tab-mqtt' ? ' sm-active' : ''; ?>" data-ziel="tab-mqtt" href="index.php?form=mqtt">MQTT</a>
   <a class="sm-tab<?php echo $rn_tab === 'tab-loxone' ? ' sm-active' : ''; ?>" data-ziel="tab-loxone" href="index.php?form=loxone"><?php echo rn_e(rn_t('REITER.LOXONE')); ?></a>
   <a class="sm-tab<?php echo $rn_tab === 'tab-test' ? ' sm-active' : ''; ?>" data-ziel="tab-test" data-neuladen="1" href="index.php?form=test"><?php echo rn_e(rn_t('REITER.TEST')); ?></a>
@@ -1664,6 +1686,12 @@ if ($rn_sich_warn) { ?>
     <button data-role="none" class="sm-btn sm-b-aktion" type="submit" name="rn_zurueck" value="1"><?= rn_t('TEXT.K_ZURUECK') ?></button>
   </form>
 </div>
+</div>
+
+<!-- ============================ Schaubild ============================ -->
+<div class="sm-seite<?php echo $rn_tab === 'tab-schaubild' ? ' sm-active' : ''; ?>" id="tab-schaubild">
+<h2><?php echo rn_e(rn_t('SCHAUBILD.REITER')); ?></h2>
+<?php echo schaubild_reiter_html($rn_sb, $rn_sb_felder); ?>
 </div>
 
 <!-- ================================= MQTT ================================= -->
@@ -2422,5 +2450,6 @@ foreach (array('cron.err', 'befehle_start.log') as $rn_ld) {
     zeige(<?php echo json_encode($rn_tab); ?>);
 })();
 </script>
+<script src="beschriftung.js?v=<?= (int) @filemtime(__DIR__ . '/beschriftung.js') ?>" defer></script>
 
 <?php LBWeb::lbfooter(); ?>

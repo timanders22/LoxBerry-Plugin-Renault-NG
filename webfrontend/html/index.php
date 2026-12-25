@@ -31,6 +31,8 @@
  *   ABRUF=SKIP. Die Antwortzeilen bleiben die von 2.1.19.
  */
 
+require_once __DIR__ . '/eingaben.php';
+eingaben_pruefen();
 error_reporting(E_ALL & ~E_DEPRECATED & ~E_NOTICE);
 ini_set('display_errors', '0');
 header('Content-Type: text/plain; charset=utf-8');
@@ -207,7 +209,7 @@ if (!empty($_GET['selftest'])) {
         rn_ende(403, 'SELFTEST;OK=0;ERR=KEIN_TOKEN_EINGERICHTET', 'WARN',
                 'Selbsttest abgewiesen - kein Aktionstoken eingerichtet');
     }
-    if (!hash_equals($soll, $ist)) {
+    if (!schaubild_band_frei(hash_equals($soll, $ist))) {
         rn_ende(403, 'SELFTEST;OK=0;ERR=TOKEN', 'WARN',
                 'Selbsttest abgewiesen - falsches Token');
     }
@@ -245,13 +247,14 @@ if ($soll === '') {
 }
 // hash_equals vergleicht in gleichbleibender Zeit; ein einfaches ==
 // liesse sich ueber die Antwortzeit Zeichen fuer Zeichen erraten.
-if (!hash_equals($soll, $ist)) {
+if (!schaubild_band_frei(hash_equals($soll, $ist))) {
     // Die Laenge des abgewiesenen Wertes sagt genug; der Wert selbst
     // gehoert nicht ins Protokoll.
     rn_ende(403, 'Token falsch.', 'WARN',
             'abgewiesen - falsches Token (' . strlen($ist) . ' Zeichen)');
 }
 $rn_ausgewiesen = true;
+schaubild_band_http('aktion', array('fahrzeug'), array());
 
 /* ------------------------- endpunkt_ein -------------------------
  *
@@ -294,7 +297,7 @@ if (rn_befehl_schaltet($aktion) && $rn_lauf_cfg['steuerung_ein'] !== 'Y') {
 $fahrzeug = 1;
 if (isset($_GET['fahrzeug'])) {
     if (!is_string($_GET['fahrzeug'])
-        || preg_match('/^[0-9]{1,2}$/', $_GET['fahrzeug']) !== 1) {
+        || preg_match('/^[0-9]{1,2}\z/', $_GET['fahrzeug']) !== 1) {
         rn_ende(400, 'Ungueltige Fahrzeugnummer. Erlaubt: 1 bis ' . RN_MAX_FAHRZEUGE
                    . ' (nur Ziffern).', 'WARN',
                    'abgewiesen - Fahrzeugnummer nicht wohlgeformt');
