@@ -20,6 +20,11 @@
 #
 # Rueckgabewert: 0 in Ordnung, 1 Warnung.
 
+# [upgrade_daten] Argumente des Installers festhalten und den Baustein laden; am Ende raeumt er den Stand
+# [upgrade_daten] fuer den Abbruchfall ab.
+UPGD_ORDNER="$3"; UPGD_WURZEL="$5"
+[ -f "$(dirname "$0")/upgrade_daten.sh" ] && . "$(dirname "$0")/upgrade_daten.sh"
+
 KONF="REPLACELBPCONFIGDIR"
 DATEN="REPLACELBPDATADIR"
 RETTUNG="${DATEN}.rettung"
@@ -370,4 +375,6 @@ echo "<INFO> weil der Installer config/plugins/<ordner>/ und data/plugins/<ordne
 echo "<INFO> bei jedem Update abraeumt. Das Protokoll unter log/plugins/ bleibt"
 echo "<INFO> stehen, ist aber eine Ramdisk und uebersteht keinen Neustart."
 
+# [upgrade_daten] Alles ist zurueckgespielt: den Stand fuer den Abbruchfall abraeumen.
+if command -v upgrade_daten_fertig >/dev/null 2>&1; then upgrade_daten_fertig "$UPGD_ORDNER" "$UPGD_WURZEL"; fi
 exit $rc

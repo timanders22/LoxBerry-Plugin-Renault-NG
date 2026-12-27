@@ -61,6 +61,7 @@ require_once __DIR__ . '/meldung.php';     // Statusmeldungen an SignalBot (seit
 require_once __DIR__ . '/sicherung.php';
 require_once __DIR__ . '/schaubild.php';
 require_once __DIR__ . '/uhrabgleich.php';   // gemeinsames Uhrmodul (Frage 95), Abschrift von Werkzeuge/gemeinsam/uhrabgleich.php
+require_once __DIR__ . '/gesund.php';
 
 function rn_lbhome()
 {
@@ -574,7 +575,7 @@ function rn_vorgaben()
 function rn_fahrzeuge($cfg = null)
 {
     if ($cfg === null) { $cfg = rn_config_read(); }
-    $p = rn_paths();
+    $p = rn_paths(false);
     $liste = array();
     for ($i = 1; $i <= RN_MAX_FAHRZEUGE; $i++) {
         $nr    = ($i === 1) ? '' : (string) $i;
@@ -1643,7 +1644,7 @@ function rn_mqtt_broker()
         'host'      => $host,
         'port'      => (int) $hole('Brokerport', 'brokerport', 1883),
         'lokal'     => (int) $hole('Uselocalbroker', 'uselocalbroker', 1) ? true : false,
-        'autostart' => (int) $hole('Gatewayautostart', 'gatewayautostart', 1) ? true : false,
+        'autostart' => gesund_autostart($hole('Gatewayautostart', 'gatewayautostart', null)),
         'benutzer'  => trim((string) $hole('Brokeruser', 'brokeruser', '')),
     );
 }
@@ -4463,7 +4464,7 @@ function rn_upgrade_laeuft($jetzt = null)
     $t = trim((string) @file_get_contents($marke));
     if (!preg_match('/^[0-9]{1,12}\z/', $t)) { return false; }
     $t = (int) $t;
-    return $t <= $jetzt && $jetzt - $t < 3600;
+    return $t <= $jetzt + 300 && $jetzt - $t < 3600;
 }
 
 /**
@@ -4561,50 +4562,16 @@ function rn_v2_haken($cfg = null)
     return $aus;
 }
 
-/** Die Liste der angehakten Datenpunkte aus subscriptions.json (Rein): Id => noncached. null = unlesbar. */
+/** Die angehakten Themen des MQTT-Gateways V2 (gesund.php): Thema => Noncached, null = nicht lesbar. */
 function rn_v2_abos($daten)
 {
-    if (!is_array($daten)) { return null; }
-    $liste = array();
-    foreach (array('Subscriptions', 'subscriptions') as $s) {
-        if (isset($daten[$s]) && is_array($daten[$s])) { $liste = $daten[$s]; break; }
-    }
-    $abo = array();
-    foreach ($liste as $e) {
-        if (!is_array($e)) { continue; }
-        $id = '';
-        foreach (array('Id', 'id', 'Topic', 'topic') as $k) {
-            if (isset($e[$k]) && is_string($e[$k])) { $id = $e[$k]; break; }
-        }
-        if ($id === '') { continue; }
-        $nc = false;
-        foreach (array('Noncached', 'noncached') as $k) {
-            if (isset($e[$k])) {
-                $nc = ($e[$k] === true || in_array(strtolower(trim((string) $e[$k])), array('1', 'true', 'yes', 'on'), true));
-            }
-        }
-        $abo[$id] = $nc;
-    }
-    return $abo;
+    return gesund_abos($daten);
 }
 
-/** Soll gegen Ist (Rein): array(1|0, fehlt[], noncached_falsch[], da, soll). */
+/** Soll gegen Ist (gesund.php): array(1|0, fehlt, noncached_fehlt, noncached_zu_viel, angehakt, soll). */
 function rn_v2_haken_abgleich(array $soll, array $abo)
 {
-    $fehlt = array();
-    $nc = array();
-    $da = 0;
-    foreach ($soll as $e) {
-        if (!array_key_exists($e['thema'], $abo)) {
-            $fehlt[] = $e['name'];
-            continue;
-        }
-        $da++;
-        if ((bool) $abo[$e['thema']] !== (bool) $e['noncached']) {
-            $nc[] = $e['name'] . ($e['noncached'] ? ' (Noncached fehlt)' : ' (Noncached zu viel)');
-        }
-    }
-    return array(($fehlt || $nc) ? 0 : 1, $fehlt, $nc, $da, count($soll));
+    return gesund_haken_abgleich($soll, $abo);
 }
 
 /**
@@ -4626,14 +4593,17 @@ function rn_v2_lage_urteil(array $soll, $fassung, $abo, $eingerichtet)
     if ((int) $fassung <= 0 || $abo === null) {
         return array(null, rn_t('PRUEFTEXT.V2_UNKLAR'));
     }
-    list($ok, $fehlt, $nc, $da, $zahl) = rn_v2_haken_abgleich($soll, $abo);
+    list($ok, $fehlt, $nc_fehlt, $nc_zuviel, $da, $zahl) = rn_v2_haken_abgleich($soll, $abo);
     $txt = sprintf(rn_t('PRUEFTEXT.V2_ZAHL'), $da, $zahl);
     if ($fehlt) {
         $txt .= ' ' . sprintf(rn_t('PRUEFTEXT.V2_FEHLT'), implode(', ', array_slice($fehlt, 0, 12))
             . (count($fehlt) > 12 ? ' …' : ''));
     }
-    if ($nc) {
-        $txt .= ' ' . sprintf(rn_t('PRUEFTEXT.V2_NC'), implode(', ', $nc));
+    if ($nc_fehlt) {
+        $txt .= ' ' . gesund_t('HAKEN_NC', gesund_aufzaehlung($nc_fehlt));
+    }
+    if ($nc_zuviel) {
+        $txt .= ' ' . gesund_t('HAKEN_NC_ZUVIEL', gesund_aufzaehlung($nc_zuviel));
     }
     if (!$eingerichtet && !$ok) {
         /* Ohne Zugangsdaten kommt kein Wert - ohne Wert gibt es nichts
@@ -6837,99 +6807,58 @@ function rn_ds_satz_aus($name, array $z)
         . ' Antwort(en) mit err.func.privacy.on).';
 }
 
-/* ---------------- 2.6: Healthcheck ---------------- */
+/* ---------------- Healthcheck (bin/healthcheck, gesund.php) ---------------- */
 
 /**
- * Das Urteil des Healthchecks (Rein; Regeln/03 :73-78, Regeln/04 :809).
- * $f: eingerichtet (bool), rechte ('0600' oder ''), zaehler_alter_s (int|-1),
- * erfolg_alter_s (Liste je Fahrzeug, -1 = noch nie), takt_min (cron_ncs),
- * v2 (array(lage, Text) aus rn_v2_lage_urteil()), bruecke_soll (bool),
- * bruecke_laeuft (bool|null). Status 3 Fehler, 4 Warnung, 5 in Ordnung,
- * 6 Hinweis. Rueckgabe array(status, Text). Nie auf einen einzelnen Abruf.
+ * Befund zu einem Fahrzeug, auch fuer bin/rn_selbsttest.php. $alter: s seit dem letzten gelungenen Abruf (-1 nie),
+ * $takt: s, $stand: '', 'DATENSCHUTZ' oder 'KEINE_DATEN'. Rein.
  */
-function rn_gesund_urteil(array $f)
+function rn_gesund_fahrzeug($alter, $takt, $stand = '')
 {
-    $f += array('eingerichtet' => false, 'rechte' => '', 'zaehler_alter_s' => -1, 'erfolg_alter_s' => array(),
-                'takt_min' => 5, 'v2' => array(null, ''), 'bruecke_soll' => false, 'bruecke_laeuft' => null,
-                'keine_daten' => array(), 'datenschutz' => array());
-    if (!$f['eingerichtet']) {
-        return array(6, 'nicht eingerichtet - Zugangsdaten im Reiter Einstellungen eintragen');
-    }
-    $befunde = array();
-    $status = 5;
-    $setze = function ($s, $t) use (&$status, &$befunde) {
-        /* 6 (Hinweis) ist die groessere Zahl: er verdraengt nur "in Ordnung", nie eine Warnung (2.1.23). */
-        if ($s === 6) {
-            if ($status === 5) { $status = 6; }
-        } elseif ($s < $status) {
-            $status = $s;
-        }
-        $befunde[] = $t;
-    };
-    if ($f['rechte'] !== '' && $f['rechte'] !== '0600') {
-        $setze(4, 'config.php hat die Rechte ' . $f['rechte'] . ' statt 0600');
-    }
-    if ((int) $f['zaehler_alter_s'] < 0 || (int) $f['zaehler_alter_s'] > 600) {
-        $setze(3, 'Cron laeuft nicht (Lebenszeichen ' . ((int) $f['zaehler_alter_s'] < 0 ? 'fehlt'
-            : 'seit ' . (int) round($f['zaehler_alter_s'] / 60) . ' min still') . ')');
-    }
-    $grenze = max(15, 3 * max(1, (int) $f['takt_min'])) * 60;
-    foreach ($f['erfolg_alter_s'] as $name => $a) {
-        if (isset($f['datenschutz'][$name])) {
-            $setze(6, $name . ': Datenschutzmodus im Fahrzeug eingeschaltet - im Fahrzeug bzw. in der My-Renault-App ausschalten');
-            continue;
-        }
-        if (isset($f['keine_daten'][$name])) {
-            $setze(6, $name . ': Renault liefert keine Batteriedaten (HTTP 404) - haeufig: Online-Abo ausgelaufen, in der My-Renault-App pruefen');
-            continue;
-        }
-        if ((int) $a < 0) {
-            $setze(4, $name . ': noch kein gelungener Abruf');
-        } elseif ((int) $a > 3600) {
-            $setze(3, $name . ': letzter gelungener Abruf vor ' . (int) round($a / 60) . ' min');
-        } elseif ((int) $a > $grenze) {
-            $setze(4, $name . ': letzter gelungener Abruf vor ' . (int) round($a / 60) . ' min');
-        }
-    }
-    if (is_array($f['v2']) && $f['v2'][0] === 0) {
-        $setze(4, 'Gateway V2: ' . $f['v2'][1]);
-    }
-    if ($f['bruecke_soll'] && $f['bruecke_laeuft'] === false) {
-        $setze(4, 'Befehle ueber MQTT eingeschaltet, aber die Befehlsbruecke steht');
-    }
-    return array($status, $befunde ? implode('; ', $befunde) : 'in Ordnung');
+    return $stand !== '' ? array(6, rn_t('GESUND.' . $stand))
+        : gesund_b_alter('ABRUF', $alter, max(3600, 6 * $takt), max(900, 3 * $takt));
 }
 
-/** Die Fakten des Healthchecks - nur lesend, kein Netz, kein Broker, keine Anmeldung. */
-function rn_gesund_fakten(array $cfg)
+/** Die Fakten fuer den Healthcheck (gesund.php); schreibt nichts, kein Netz. */
+function rn_gesund_lage()
 {
     $p = rn_paths(false);
-    $f = array();
-    $f['eingerichtet'] = (string) $cfg['username'] !== '' && (string) $cfg['password'] !== '';
-    $f['rechte'] = is_file($p['config']) ? substr(sprintf('%o', fileperms($p['config'])), -4) : '';
-    $z = $p['datadir'] . '/zaehler';
-    $f['zaehler_alter_s'] = is_file($z) ? max(0, time() - (int) filemtime($z)) : -1;
-    $f['erfolg_alter_s'] = array();
-    $f['keine_daten'] = array();
-    $f['datenschutz'] = array();
-    foreach (rn_fahrzeuge($cfg) as $fz) {
-        if ($fz['vin'] === '') { continue; }
-        if (rn_keine_daten_aktiv($fz)) { $f['keine_daten'][$fz['name']] = true; }
-        if (rn_datenschutz_aktiv($fz)) { $f['datenschutz'][$fz['name']] = true; }
-        $s = is_readable($fz['session']) ? explode('|', (string) @file_get_contents($fz['session'])) : array();
-        $st = isset($s[25]) ? trim($s[25]) : '';
-        $d = preg_match('/^[0-9]{12}$/', $st) ? date_create_from_format('YmdHi', $st) : false;
-        $f['erfolg_alter_s'][$fz['name']] = $d ? max(0, time() - date_timestamp_get($d)) : -1;
+    $cfg = rn_config_read(false);
+    $kaputt = in_array(rn_konfig_lage(), array('unlesbar', 'kaputt', 'abgeschnitten'), true);
+    $autos = rn_fahrzeuge($cfg);
+    $mit_vin = array_filter($autos, function ($f) { return $f['vin'] !== ''; });
+    $b = array(gesund_b_konfig($kaputt), is_file($p['config']) ? gesund_b_rechte($p['config']) : null);
+    $fehlt = array();
+    if ((string) $cfg['username'] === '') { $fehlt[] = rn_t('TEXT.L_BENUTZER'); }
+    if ((string) $cfg['password'] === '') { $fehlt[] = rn_t('TEXT.L_PASSWORT'); }
+    $bereit = !$fehlt && $mit_vin;
+    if (count($fehlt) === 2) {
+        $b[] = $kaputt ? null : gesund_b_einrichten(rn_t('GESUND.ZUGANG'));
+        return array('bereit' => false, 'befunde' => $b);
     }
-    $f['takt_min'] = (int) $cfg['cron_ncs'];
-    $f['v2'] = rn_v2_haken_lage($cfg);
-    $f['bruecke_soll'] = rn_ja($cfg, 'befehle_mqtt_ein');
-    $f['bruecke_laeuft'] = null;
-    if ($f['bruecke_soll'] && rn_bruecke_laden()) {
-        $l = rn_bruecke_lage();
-        $f['bruecke_laeuft'] = $l[0] === true;
+    foreach ($autos as $f) {
+        if ($f['vin'] === '') { $fehlt[] = rn_t('TEXT.L_VIN') . (count($autos) > 1 ? ' – ' . $f['name'] : ''); }
     }
-    return $f;
+    $b[] = $kaputt ? null : gesund_b_fehlt($fehlt);
+    $erfolg = -1;
+    if ($bereit) {
+        $z = gesund_dateialter($p['datadir'] . '/zaehler');
+        $lauf = gesund_b_alter('LAUF', $z, 600);
+        if ($z < 0 && $lauf[0] === 4 && gesund_dateialter($p['config']) > 600) { $lauf[0] = 3; }
+        $b[] = $lauf;
+        $takt = 60 * max(1, (int) $cfg['cron_ncs'], (int) $cfg['cron_acs']);
+        foreach ($mit_vin as $f) {
+            $s = is_readable($f['session']) ? explode('|', (string) @file_get_contents($f['session'])) : array();
+            $a = rn_hf_alter(array_map('trim', $s), time());
+            $a = $a === null ? -1 : max(0, $a);
+            if ($a >= 0) { $erfolg = $erfolg < 0 ? $a : min($erfolg, $a); }
+            $x = rn_gesund_fahrzeug($a, $takt, rn_datenschutz_aktiv($f) ? 'DATENSCHUTZ' : (rn_keine_daten_aktiv($f) ? 'KEINE_DATEN' : ''));
+            if ($x !== null && count($autos) > 1) { $x[1] = $f['name'] . ': ' . $x[1]; }
+            $b[] = $x;
+        }
+    }
+    return array('bereit' => (bool) $bereit, 'befunde' => $b, 'gut' => gesund_gut('ABRUF', $erfolg), 'mqtt' => 'broker',
+        'haken' => $bereit ? rn_v2_haken($cfg) : null);
 }
 
 /* ---------------- 2.4: der Minutentakt (abruf.php takt) ---------------- */

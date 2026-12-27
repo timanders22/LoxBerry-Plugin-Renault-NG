@@ -142,10 +142,10 @@ list($z, $e) = rn_kd_schritt($z, 'notfound', $t0 + 90100);       pruefe('KD: dan
 list($z, $e) = rn_kd_schritt($z, 'daten', $t0 + 90200);          pruefe('KD: Daten: zurueck', array($z['aktiv'], $z['zaehler'], $e), array(0, 0, 'zurueck'));
 list($z, $e) = rn_kd_schritt($z, 'daten', $t0 + 90300);          pruefe('KD: Daten bleiben still', $e, '');
 list($z, $e) = rn_kd_schritt(array('zaehler' => 2, 'seit' => $t0), 'anders', $t0 + 700); pruefe('KD: anderer Fehler zaehlt neu', $z['zaehler'], 0);
-$kdf = array('eingerichtet' => true, 'rechte' => '0600', 'zaehler_alter_s' => 10, 'takt_min' => 5);
-pruefe('KD: Healthcheck nur Hinweis', rn_gesund_urteil($kdf + array('erfolg_alter_s' => array('A' => -1), 'keine_daten' => array('A' => true)))[0], 6);
-pruefe('KD: Healthcheck ohne Zustand', rn_gesund_urteil($kdf + array('erfolg_alter_s' => array('A' => 7200)))[0], 3);
-pruefe('KD: Hinweis verdraengt keine Warnung', rn_gesund_urteil(array('rechte' => '0644') + $kdf + array('erfolg_alter_s' => array('A' => -1), 'keine_daten' => array('A' => true)))[0], 4);
+gesund_laufzeit(1000000);
+pruefe('KD: Healthcheck nur Hinweis', rn_gesund_fahrzeug(-1, 300, 'KEINE_DATEN')[0], 6);
+pruefe('KD: Healthcheck ohne Zustand', rn_gesund_fahrzeug(7200, 300)[0], 3);
+pruefe('KD: Hinweis verdraengt keine Warnung', gesund_urteil(array(rn_gesund_fahrzeug(-1, 300, 'KEINE_DATEN'), array(4, 'x')))[0], 4);
 /* 2.1.40: Zustand "Datenschutzmodus im Fahrzeug" (am Geraet 21.11.2026: battery-status 403 FUNCTIONAL err.func.privacy.on) */
 $ds403 = '{"type":"FUNCTIONAL","messages":[{"code":"err.func.privacy.on","message":"Privacy mode currently ON"}],"errors":[]}';
 pruefe('DS: 403 privacy erkannt',             rn_ist_datenschutz(403, $ds403), true);
@@ -157,7 +157,7 @@ list($z, $e) = rn_ds_schritt(array(), 'privat', $t0);      pruefe('DS: erste Ant
 list($z, $e) = rn_ds_schritt($z, 'privat', $t0 + 300);     pruefe('DS: danach still', array($z['aktiv'], $e), array(1, ''));
 list($z2, $e) = rn_ds_schritt($z, 'anders', $t0 + 400);    pruefe('DS: 401/500 aendert nichts', array($z2['aktiv'], $e), array(1, ''));
 list($z, $e) = rn_ds_schritt($z, 'daten', $t0 + 600);      pruefe('DS: Daten: zurueck', array($z['aktiv'], $e), array(0, 'zurueck'));
-pruefe('DS: Healthcheck nur Hinweis', rn_gesund_urteil($kdf + array('erfolg_alter_s' => array('A' => 7200), 'datenschutz' => array('A' => true)))[0], 6);
+pruefe('DS: Healthcheck nur Hinweis', rn_gesund_fahrzeug(7200, 300, 'DATENSCHUTZ')[0], 6);
 pruefe('Wert: Geraet mit Apostroph',   rn_wert_pruefen('tts_google_geraet', "Max's Zimmer"), true);
 pruefe('Wert: Raum mit Apostroph',     rn_wert_pruefen('tts_sonox_raum', "Max's Zimmer"), true);
 pruefe('Wert: Name mit Apostroph',     rn_wert_pruefen('zoename', "Max's"), false);

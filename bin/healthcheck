@@ -1,68 +1,39 @@
 #!/usr/bin/env php
 <?php
-/**
- * Renault NG - Anschluss an den LoxBerry-Healthcheck (seit 2.1.20, Gruppe 40, X5)
- *
- * sbin/healthcheck.pl ruft eine ausfuehrbare Datei bin/healthcheck des Plugins auf - einmal mit "title",
- * einmal mit "check" (Regeln/03 :73-78, Regeln/04 :809). Beide Antworten sind JSON:
- *   title -> {"desc":"Renault NG"}
- *   check -> {"desc", "status", "result", "logfile"}; Status 3 Fehler, 4 Warnung, 5 in Ordnung, 6 Hinweis.
- * Bis 2.1.19 gab es die Datei nicht, und healthcheck.pl uebersprang das Plugin.
- *
- * NUR LESEND: kein Netz, kein Broker, keine Anmeldung bei Renault, kein Protokoll, keine Datei. Geurteilt
- * wird ueber das ALTER (Lebenszeichen, letzter Erfolg je Fahrzeug), nie ueber einen einzelnen Abruf
- * (rn_gesund_urteil() in rn_lib.php):
- *   - Zugangsdaten leer -> 6 "nicht eingerichtet" (eine Neuinstallation ist kein Fehler);
- *   - config.php nicht 0600 -> 4; Lebenszeichen (data/plugins/<ordner>/zaehler) aelter als 10 min -> 3;
- *   - letzter Erfolg aelter als 3 x Takt -> 4, aelter als 1 h -> 3;
- *   - Gateway V2: Haken fehlen -> 4 mit Namen (Gateway V1: keine Aussage);
- *   - Befehle ueber MQTT an, aber die Bruecke steht -> 4.
- * Aufruf wie LoxBerry (Regeln/02): direkt, als loxberry, Eingabe aus /dev/null. Der Installer setzt bin/ 755.
- */
-
+/* Einstieg fuer den LoxBerry-Healthcheck, in allen Linien byte-gleich (Stamm: Werkzeuge/gemeinsam/healthcheck).
+ * Linieneigen ist nur gesund_linie.php daneben; alles Weitere steht in gesund.php. */
 error_reporting(E_ALL & ~E_DEPRECATED & ~E_NOTICE);
 ini_set('display_errors', '0');
+ini_set('log_errors', '0');
+ob_start();
 
-$rn_was = isset($argv[1]) ? strtolower((string) $argv[1]) : 'check';
-if ($rn_was === 'title') {
-    echo json_encode(array('desc' => 'Renault NG')) . "\n";
-    exit(0);
-}
-
-/* Die Bibliothek: liegt diese Datei unter .../bin/plugins/<ordner>, ist sie installiert, sonst im Archiv. */
-if (basename(dirname(__DIR__)) === 'plugins') {
-    $rn_lib = dirname(dirname(dirname(__DIR__))) . '/webfrontend/htmlauth/plugins/' . basename(__DIR__) . '/rn_lib.php';
-} else {
-    $rn_lib = dirname(__DIR__) . '/webfrontend/htmlauth/rn_lib.php';
-}
-if (!is_file($rn_lib)) {
-    echo json_encode(array('desc' => 'Renault NG', 'status' => 3,
-        'result' => 'rn_lib.php nicht gefunden - das Plugin ist unvollstaendig installiert.')) . "\n";
-    exit(0);
-}
-require_once $rn_lib;
-
-$rn_p = rn_paths(false);
-if ($rn_p['home'] === '') {
-    echo json_encode(array('desc' => 'Renault NG', 'status' => 3,
-        'result' => 'Kein LoxBerry-Wurzelverzeichnis gefunden (ausgepacktes Archiv oder Pruefordner) - nichts geprueft.')) . "\n";
-    exit(0);
-}
-// Die Sprache des LoxBerry, wenn der Aufrufer keine setzt (nur gelesen).
-if (!getenv('LBLANG')) {
-    $rn_gen = json_decode((string) @file_get_contents($rn_p['home'] . '/config/system/general.json'), true);
-    if (isset($rn_gen['Base']['Lang']) && is_string($rn_gen['Base']['Lang'])) {
-        putenv('LBLANG=' . $rn_gen['Base']['Lang']);
+$gesund_plugin = basename(__DIR__);
+$gesund_wurzel = basename(dirname(__DIR__)) === 'plugins' ? dirname(dirname(dirname(__DIR__))) : '';
+$gesund_modul = '';
+foreach ($gesund_wurzel !== ''
+        ? array($gesund_wurzel . '/webfrontend/html/plugins/' . $gesund_plugin,
+                $gesund_wurzel . '/webfrontend/htmlauth/plugins/' . $gesund_plugin, __DIR__)
+        : array(dirname(__DIR__) . '/webfrontend/html', dirname(__DIR__) . '/webfrontend/htmlauth', __DIR__) as $gesund_ort) {
+    if (is_file($gesund_ort . '/gesund.php')) {
+        $gesund_modul = $gesund_ort . '/gesund.php';
+        break;
     }
 }
+if ($gesund_modul === '') {
+    $gesund_marke = $gesund_wurzel . '/data/plugins/' . $gesund_plugin . '.upgrade_laeuft';
+    $gesund_seit = $gesund_wurzel !== '' && is_file($gesund_marke) ? trim((string) file_get_contents($gesund_marke)) : '';
+    $gesund_seit = preg_match('/^[0-9]{1,12}\z/', $gesund_seit) ? time() - (int) $gesund_seit : -1;
+    $gesund_update = $gesund_seit >= 0 && $gesund_seit < 3600;
+    ob_end_clean();
+    echo json_encode(array('desc' => $gesund_plugin, 'status' => $gesund_update ? 6 : 3, 'result' => $gesund_update
+        ? 'Das Plugin wird gerade aktualisiert. / The plugin is being updated.'
+        : $gesund_plugin . ': Das Plugin ist unvollständig installiert (gesund.php fehlt). / The plugin is not completely installed.'), JSON_UNESCAPED_UNICODE) . "\n";
+    exit(0);
+}
+require_once $gesund_modul;
 
-$rn_cfg = rn_config_read(false);
-list($rn_status, $rn_text) = rn_gesund_urteil(rn_gesund_fakten($rn_cfg));
-
-echo json_encode(array(
-    'desc' => 'Renault NG',
-    'status' => (int) $rn_status,
-    'result' => (string) $rn_text,
-    'logfile' => $rn_p['log'],
-), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE) . "\n";
-exit(0);
+$gesund = gesund_beginn(__DIR__, isset($argv[1]) ? (string) $argv[1] : 'check');
+foreach ($gesund['laden'] as $gesund_datei) {
+    require_once $gesund_datei;
+}
+gesund_ende($gesund);
