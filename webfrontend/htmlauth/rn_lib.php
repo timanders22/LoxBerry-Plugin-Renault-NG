@@ -3279,24 +3279,17 @@ function rn_ansage_regeln($cfg = null)
     return $p === null ? ansage_regeln_vorgaben() : $p;
 }
 
-/** Die Warteliste unter einer Dateisperre aendern: $fn(Liste) -> array(neue Liste, Ergebnis). */
-function rn_ansage_warte($fn)
+/** Eine Warteliste unter einer Dateisperre aendern: $fn(Liste) -> array(neue Liste, Ergebnis). */
+function rn_ansage_warte($fn, $datei = 'ansage_warte.json')
 {
     $d = rn_paths()['datadir'];
     if (!is_dir($d)) { @mkdir($d, 0775, true); }
-    $f = $d . '/ansage_warte.json';
-    $h = @fopen($f, 'c+');
-    if ($h === false) { return null; }
-    if (!flock($h, LOCK_EX)) { fclose($h); return null; }
+    $h = meld_auf($d . '/' . $datei);
+    if ($h === null) { return null; }
     $alt = json_decode((string) stream_get_contents($h), true);
     list($neu, $erg) = call_user_func($fn, is_array($alt) ? $alt : array());
-    rewind($h);
-    ftruncate($h, 0);
-    fwrite($h, (string) json_encode($neu));
-    fflush($h);
-    flock($h, LOCK_UN);
+    meld_fuellen($h, $neu);
     fclose($h);
-    @chmod($f, 0600);
     return $erg;
 }
 
@@ -3392,11 +3385,11 @@ function rn_ansage_direkt($text, array $e = array(), $tts = null)
  * Der Sender: eigene Sperre, nimmt die Warteliste und spricht nach den Regeln. "aus" und "kein Ziel eingerichtet" hinterlassen keine Zeile;
  * ein gescheitertes Ziel genau eine je Aenderung (ab Werk EIN darf kein Protokoll vollaufen). Text und Token stehen nie im Protokoll.
  */
-function rn_ansage_senden($jetzt = null)
+function rn_ansage_senden($jetzt = null, $noch = 20)
 {
     $d = rn_paths()['datadir'];
     if (!is_dir($d)) { @mkdir($d, 0775, true); }
-    $fh = @fopen($d . '/ansage_senden.lock', 'c');
+    $fh = @fopen(meld_ort($d . '/ansage_senden.lock'), 'c');
     if ($fh === false || !flock($fh, LOCK_EX | LOCK_NB)) { return 'laeuft'; }
     $erg = 'nichts';
     $l = rn_ansage_warte(function ($alt) { return array(array(), $alt); });
@@ -3405,6 +3398,7 @@ function rn_ansage_senden($jetzt = null)
     foreach (is_array($l) ? $l : array() as $e) {
         if (is_array($e) && isset($e['zeit']) && $jetzt - (int) $e['zeit'] <= RN_ANSAGE_HOECHSTALTER) { $frisch[] = $e; }
     }
+    $frisch = meld_ueberholt($frisch);
     if ($frisch) {
         $conf = rn_config_read();
         rn_ansage_token_pflegen($conf);
@@ -3416,12 +3410,14 @@ function rn_ansage_senden($jetzt = null)
             $lage = $a['r']['stand'] === 1 ? 'gesprochen' : ansage_kurz($a['r']);
             if ($a['r']['stand'] === 1 || (string) @file_get_contents($merk) !== $lage) { rn_ansage_log('Ansage: ' . ansage_regel_kurz($a)); }
             @file_put_contents($merk, $lage);
-        } elseif ($a['regel'] !== 'AUS' && $a['regel'] !== 'KEIN_ZIEL') {
+        } elseif (!in_array($a['regel'], array('AUS', 'KEIN_ZIEL', 'KEIN_TEXT'), true)) {     // KEIN_TEXT: alles war nur fuer SignalBot
             rn_ansage_log('Ansage entfaellt: ' . ansage_regel_kurz($a));
         }
     }
     flock($fh, LOCK_UN);
     fclose($fh);
+    // was waehrend des Sendens dazukam, traf auf die Sperre
+    if ($noch > 0 && rn_ansage_warte(function ($alt) { return array($alt, count($alt)); })) { rn_ansage_senden($jetzt, $noch - 1); }
     return $erg;
 }
 
@@ -3528,11 +3524,24 @@ function rn_ansage_satz($anlass, $name, $soc = null, $grenze = null)
     return $soc === null ? $s : $s . ' ' . sprintf(rn_t('TEXT.ANSAGE_S_LADESTAND'), (int) $soc);
 }
 
-/** Eine kleine JSON-Datei im Datenordner lesen (nur ein Feld zaehlt). */
-function rn_ansage_json($datei)
+/** Woran die Meldungen ein Fahrzeug wiedererkennen: seine VIN. Die Nummer wandert, wenn davor eines ausgetragen wird. */
+function rn_meld_kennung(array $f)
 {
-    $d = is_file($datei) ? json_decode((string) @file_get_contents($datei), true) : null;
-    return is_array($d) ? $d : array();
+    return (string) $f['vin'] === '' ? (string) (int) $f['nr'] : 'v' . substr(md5((string) $f['vin']), 0, 8);
+}
+
+/** Der Merker je Fahrzeug unter seiner Kennung; unter der Nummer steht der Stand einer frueheren Fassung. Ausgetragene fallen weg, auch ihr Wartendes. */
+function rn_merker_zuordnen(array $stand, $cfg, $anlass, $jetzt)
+{
+    $neu = array();
+    foreach (rn_fahrzeuge($cfg) as $f) {
+        foreach (array(rn_meld_kennung($f), (string) (int) $f['nr']) as $k) {
+            if (isset($stand[$k])) { $neu[rn_meld_kennung($f)] = $stand[$k]; }
+            unset($stand[$k]);
+        }
+    }
+    foreach ($stand as $k => $x) { rn_meld_nachholen($anlass . ':' . $k, 0, $jetzt); }
+    return $neu;
 }
 
 /**
@@ -3544,12 +3553,13 @@ function rn_ansage_json($datei)
  *   laden_fertig   Ladestatus 1 -> nicht 1, Batteriestand nicht unter dem Ladeziel
  *   laden_abbruch  ... Ladestatus negativ (Stoerung) oder mehr als 1 Punkt unter soc_target
  *   akku           waehrend der Ladung erreicht der Batteriestand bl_schwelle
- *   ausfall        der dritte gescheiterte Abruf in Folge, nachdem einer gelungen war
+ *   ausfall        der dritte gescheiterte Abruf in Folge, nachdem einer gelungen war; nach einer Pause oder einem
+ *                  Neustart zaehlt die Folge neu, ohne eingeschaltete Ansage bleibt sie vor dem dritten stehen
  * Fehlt der Stand oder ist der letzte gelungene Abruf aelter als 6 h, setzt
  * der Lauf nur den Ausgangsstand. Rueckgabe: je Anlass array('anlass',
  * 'stufe', 'kurz') fuers Protokoll - nie Text, nie Token.
  */
-function rn_ansage_lauf($cfg, $f, $erfolg, array $s, $jetzt = null)
+function rn_ansage_lauf($cfg, $f, $erfolg, array $s, $jetzt = null, $laufzeit = null)
 {
     $jetzt = ($jetzt === null) ? time() : (int) $jetzt;
     $p = rn_paths(false);
@@ -3557,12 +3567,17 @@ function rn_ansage_lauf($cfg, $f, $erfolg, array $s, $jetzt = null)
         return array();
     }
     $datei = $p['datadir'] . '/ansage_stand.json';
-    $stand = rn_ansage_json($datei);
-    $nr = (string) (int) $f['nr'];
+    $stand = rn_merker_zuordnen(rn_merker_lesen($datei), $cfg, 'ausfall', $jetzt);
+    $nr = rn_meld_kennung($f);
     $alt = (isset($stand[$nr]) && is_array($stand[$nr])) ? $stand[$nr] : null;
     $frisch = $alt !== null && isset($alt['ts_ok']) && is_int($alt['ts_ok'])
               && $jetzt - $alt['ts_ok'] >= 0 && $jetzt - $alt['ts_ok'] <= 6 * 3600;
     $anlaesse = array();
+    $ausfall = 0;
+    $tts = rn_tts($cfg);
+    $alle = rn_ansage_anlaesse();
+    $hoerbar = ansage_hoerbar($tts, rn_ansage_regeln($cfg), rn_ansage_k());
+    $will = function ($anlass) use ($cfg, $hoerbar, $alle) { return $hoerbar && rn_ja($cfg, $alle[$anlass][0]); };
     if ($erfolg) {
         $st = (isset($s[10]) && is_numeric($s[10])) ? (float) $s[10] : null;
         $laedt = ($st === null) ? null : (abs($st - 1.0) < 0.001 ? 1 : 0);
@@ -3572,6 +3587,7 @@ function rn_ansage_lauf($cfg, $f, $erfolg, array $s, $jetzt = null)
         }
         $schwelle = (int) $cfg['bl_schwelle'];
         $akku = ($laedt === 1 && $soc !== null && $soc >= $schwelle) ? 1 : 0;
+        if ($laedt === null && !empty($alt['akku'])) { $akku = 1; }
         $neu = array('ts_ok' => $jetzt,
                      'laedt' => ($laedt !== null) ? $laedt : ($alt !== null && isset($alt['laedt']) ? $alt['laedt'] : null),
                      'akku' => $akku, 'fehler' => 0, 'ok' => 1);
@@ -3592,33 +3608,29 @@ function rn_ansage_lauf($cfg, $f, $erfolg, array $s, $jetzt = null)
     } else {
         $neu = ($alt !== null) ? $alt : array('ts_ok' => 0, 'laedt' => null, 'akku' => 0, 'fehler' => 0, 'ok' => 0);
         $vorher = isset($neu['fehler']) ? (int) $neu['fehler'] : 0;
-        $neu['fehler'] = $vorher + 1;
-        if (!empty($neu['ok']) && $vorher < 3 && $neu['fehler'] >= 3) {
-            $anlaesse[] = array('ausfall', null, null);
-        }
+        $her = $jetzt - (isset($neu['ts_fehler']) ? (int) $neu['ts_fehler'] : 0);
+        $luecke = 180 * max(RN_KD_TAKT_MIN, (int) $cfg['cron_ncs'], (int) $cfg['cron_acs']);
+        if ($vorher < 3 && ($her < 0 || $her > $luecke || meld_anlauf(0, $her, $jetzt, $laufzeit))) { $vorher = 0; }
+        $neu['fehler'] = $will('ausfall') ? $vorher + 1 : min(2, $vorher + 1);
+        $neu['ts_fehler'] = $jetzt;
+        if (!empty($neu['ok']) && $neu['fehler'] >= 3) { $ausfall = $vorher < 3 ? 2 : 1; }
+        if ($ausfall === 2) { $anlaesse[] = array('ausfall', null, null); }
     }
-    /* Der Stand steht VOR der Ansage fest: scheitert das Schreiben, wird nicht
-     * gesprochen - sonst spraeche jeder folgende Lauf denselben Wechsel. */
+    /* Der Stand steht VOR der Ansage fest: scheitert das Schreiben auch im Ersatz,
+     * wird nicht gesprochen - sonst spraeche jeder folgende Lauf denselben Wechsel. */
     $stand[$nr] = $neu;
-    $js = json_encode($stand);
-    if (!is_string($js) || !rn_datei_schreiben($datei, $js, 0600)) {
+    if (!rn_merker_schreiben($datei, $stand)) {
         return $anlaesse ? array(array('anlass' => 'stand', 'stufe' => 'ERROR',
             'kurz' => 'ansage_stand.json nicht schreibbar - nichts angesagt')) : array();
     }
     $aus = array();
-    if (!$anlaesse) {
-        return $aus;
-    }
-    $tts = rn_tts($cfg);
-    $alle = rn_ansage_anlaesse();
+    $weg = rn_meld_nachholen('ausfall:' . $nr, $ausfall, $jetzt);
+    if ($weg !== '') { $anlaesse[] = array('ausfall', null, null); }
     foreach ($anlaesse as $a) {
         list($anlass, $soc, $grenze) = $a;
-        if (!isset($cfg[$alle[$anlass][0]]) || (string) $cfg[$alle[$anlass][0]] !== 'Y'
-            || $tts['mode'] === 'aus') {
-            continue;
-        }
+        if (!$will($anlass)) { continue; }
         /* 2.1.24: Sperre und Nachtruhe stehen im Stamm (bis 2.1.23 fest eine je Stunde), gesprochen wird in einem eigenen Vorgang. */
-        rn_ansage_legen(array(array('schluessel' => $anlass . ':' . $nr, 'text' => rn_ansage_satz($anlass, (string) $f['name'], $soc, $grenze))), $jetzt);
+        rn_ansage_legen(array(array('schluessel' => $anlass . ':' . $nr, 'text' => rn_ansage_satz($anlass, (string) $f['name'], $soc, $grenze), 'weg' => 'a')), $jetzt);
         $aus[] = array('anlass' => $anlass, 'stufe' => 'INFO', 'kurz' => 'hingelegt');
     }
     return $aus;
@@ -4158,6 +4170,31 @@ function rn_session_verwerfen(array $alt, array $neu)
         }
     }
     return $aus;
+}
+
+/** Nach dem Speichern: die Sitzung eines Fahrzeugs geht mit ihm auf die neue Nummer (darin steht auch, was gemeldet ist), die uebrigen
+ *  aus rn_session_verwerfen() fallen weg. Rueckgabe: die Nummern der verworfenen. */
+function rn_sitzungen_umstellen(array $alt, array $neu)
+{
+    $d = rn_paths(false)['datadir'] . '/session';
+    $wer = function ($c, $n) { $n = $n > 1 ? $n : ''; return empty($c['vin' . $n]) ? '' : $c['vin' . $n] . '|' . (isset($c['zoeph' . $n]) ? $c['zoeph' . $n] : ''); };
+    $da = array();
+    foreach (rn_session_verwerfen($alt, $neu) as $n) {
+        $f = $d . ($n > 1 ? $n : '');
+        if (!is_file($f)) { continue; }
+        $da[$n] = (string) @file_get_contents($f);
+        @unlink($f);
+    }
+    foreach (rn_konto_geaendert($alt, $neu) ? array() : $da as $von => $text) {
+        for ($n = 1; $n <= RN_MAX_FAHRZEUGE; $n++) {
+            if ($wer($alt, $von) !== '' && $wer($alt, $von) === $wer($neu, $n)) {
+                rn_datei_schreiben($d . ($n > 1 ? $n : ''), $text, 0644);
+                unset($da[$von]);
+                break;
+            }
+        }
+    }
+    return array_keys($da);
 }
 
 /* ---------------- 2.2: Anmeldung und Befehl als Bibliothek ---------------- */
@@ -4966,6 +5003,20 @@ function rn_json_schreiben($datei, array $daten)
     return is_string($js) && rn_datei_schreiben($datei, $js, 0600);
 }
 
+/** Ein Merker "schon gemeldet" als Feld; laesst sich der Datenordner nicht beschreiben, gilt der Ersatz des Moduls (meld_merker_schreiben()). */
+function rn_merker_lesen($datei)
+{
+    $d = json_decode(meld_merker_lesen($datei), true);
+    return is_array($d) ? $d : array();
+}
+
+/** Einen Merker schreiben (0600); ein leeres Feld loescht ihn. */
+function rn_merker_schreiben($datei, array $daten)
+{
+    $js = $daten ? json_encode($daten, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE) : '';
+    return is_string($js) && meld_merker_schreiben($datei, $js, 0600) !== '';
+}
+
 /** Ein Programm der mosquitto-clients: Pfad oder ''. */
 function rn_programm($name)
 {
@@ -5566,7 +5617,7 @@ function rn_vorklima_feld($cfg, $nr, $jetzt = null)
     if (!rn_ja($cfg, 'vorklima_ein') || !in_array((int) $nr, rn_vorklima_nummern($cfg), true)) {
         return 0;
     }
-    $merk = rn_json_lesen(rn_vorklima_datei());
+    $merk = rn_merker_lesen(rn_vorklima_datei());
     $m = isset($merk['vorklima'][(string) (int) $nr]) ? $merk['vorklima'][(string) (int) $nr] : null;
     return rn_vorklima_wert($m, $jetzt === null ? time() : $jetzt);
 }
@@ -5894,7 +5945,7 @@ function rn_zuhause($cfg, $breite, $laenge, $gps_unix, $fz_unix, $ph)
  * Kein Standort, keine VIN. Haken im Reiter MQTT, ab Werk an. */
 if (!defined('RN_HF_VOLL_S'))  { define('RN_HF_VOLL_S', 1800); }
 if (!defined('RN_HF_ALT_S'))   { define('RN_HF_ALT_S', 21600); }
-if (!defined('RN_KABEL_FRISCH_S')) { define('RN_KABEL_FRISCH_S', 43200); }
+if (!defined('RN_KABEL_FRISCH_S')) { define('RN_KABEL_FRISCH_S', 3600); }
 
 /** <name> nach der gemeinsamen Namensregel (Regeln/07 Nr. 15, Entscheidung des Hausherrn 22.11.2026), wie
  * ew_haus_name() (Ecowitt-Weiche), hausName() (Zigbee2MqttNG) und klima_name() (BLE-Scanner NG): klein, ae/oe/ue/ss,
@@ -6293,8 +6344,14 @@ function rn_hf_lage(array $cfg)
 
 /* ---------------- Kabel vergessen (2.1.25, Form mg_kabel_entscheiden()) ---------------- */
 
+/** So alt darf der Abruf fuer die Kabelwarnung hoechstens sein: drei Abrufabstaende, mindestens eine Stunde. Rein. */
+function rn_kabel_frist(array $cfg)
+{
+    return max(RN_KABEL_FRISCH_S, 180 * max(1, (int) $cfg['cron_ncs']));
+}
+
 /**
- * Zu Hause, Kabel nicht gesteckt, Akku unter der Schwelle, Stand bis 12 h; abends (ab kabel_uhr), am Morgen nach der Nachtruhe oder wenn haus/abfahrt naht.
+ * Zu Hause, Kabel nicht gesteckt, Akku unter der Schwelle, Stand hoechstens rn_kabel_frist() alt; abends (ab kabel_uhr), am Morgen nach der Nachtruhe oder wenn haus/abfahrt naht.
  * Unbekannt heisst nie warnen; ohne Heimzone (Generation 1, Haken aus) und ohne Fahrzeugdaten also nie. Hoechstens einmal je Standzeit und Tag.
  * In der Nachtruhe wird nichts verbraucht. $w = rn_hf_werte(). Rein bis auf die Uhr im Argument. Rueckgabe array(faellig, neuer Merker).
  */
@@ -6307,7 +6364,7 @@ function rn_kabel_entscheiden(array $w, array $m, array $cfg, $abfahrt_in, $alte
     }
     if ($w['zuhause'] !== '1' || $w['kabel'] !== '0') { return array(false, $m); }
     if (empty($m['seit'])) { $m['seit'] = (int) $jetzt; }
-    if ($w['soc'] === '-' || (float) $w['soc'] >= (float) $cfg['kabel_soc'] || $alter === null || $alter > RN_KABEL_FRISCH_S) { return array(false, $m); }
+    if ($w['soc'] === '-' || (float) $w['soc'] >= (float) $cfg['kabel_soc'] || $alter === null || $alter > rn_kabel_frist($cfg)) { return array(false, $m); }
     if (!empty($m['gesagt']) || $nacht) { return array(false, $m); }
     $tag = date('Ymd', (int) $jetzt);
     if (isset($m['tag']) && (string) $m['tag'] === $tag) { return array(false, $m); }
@@ -6345,15 +6402,20 @@ function rn_kabel_ruhe_heute(array $r, $jetzt, array $k, $warnt, &$merk = null)
     return array(ansage_nachtruhe($merk, $jetzt), (string) $merk['bis']);
 }
 
-/** Der Teil des Minutentakts. Ohne Haken geschieht nichts; der Merker wird nur bei einer Aenderung geschrieben. Rueckgabe: die gewarnten Nummern. */
-function rn_kabel_takt(array $cfg, $jetzt = null)
+/** Der Teil des Minutentakts. Ohne Haken faellt der Merker weg; geschrieben wird er nur bei einer Aenderung. Ein Abruf von vor dem
+ *  Systemstart zaehlt nicht. $laufzeit nur fuer Proben. Rueckgabe: die gewarnten Nummern. */
+function rn_kabel_takt(array $cfg, $jetzt = null, $laufzeit = null)
 {
     $jetzt = $jetzt === null ? time() : (int) $jetzt;
-    $ansage = rn_ja($cfg, 'ansage_kabel_vergessen');
-    if (!$ansage && !rn_ja($cfg, 'signal_kabel')) { return array(); }
-    if ((string) $cfg['username'] === '' || (string) $cfg['password'] === '') { return array(); }
+    $ansage = rn_ja($cfg, 'ansage_kabel_vergessen') && ansage_hoerbar(rn_tts($cfg), rn_ansage_regeln($cfg), rn_ansage_k());
     $d = rn_paths(false)['datadir'] . '/kabel.json';
-    $alt = is_file($d) ? rn_json_lesen($d) : array();
+    $da = rn_merker_lesen($d);
+    if (!$ansage && !rn_ja($cfg, 'signal_kabel')) {
+        if ($da) { rn_merker_schreiben($d, array()); }
+        return array();
+    }
+    if ((string) $cfg['username'] === '' || (string) $cfg['password'] === '') { return array(); }
+    $alt = rn_merker_zuordnen($da, $cfg, 'kabel_vergessen', $jetzt);
     $neu = $alt;
     $in = null;
     if ((int) $cfg['kabel_abfahrt_min'] > 0 && rn_ja($cfg, 'haus_abfahrt_ein')) {
@@ -6369,33 +6431,36 @@ function rn_kabel_takt(array $cfg, $jetzt = null)
     foreach (rn_hf_namen($cfg) as $nr => $e) {
         $f = $e[1];
         $s = rn_hf_session($f);
-        $m = isset($alt[(string) $nr]) && is_array($alt[(string) $nr]) ? $alt[(string) $nr] : array();
+        $kn = rn_meld_kennung($f);
+        $m = isset($alt[$kn]) && is_array($alt[$kn]) ? $alt[$kn] : array();
         $w = rn_hf_werte($cfg, $f, $s, rn_keine_daten_aktiv($f) || rn_datenschutz_aktiv($f), $jetzt);
-        $warnt = function ($n, $b) use ($w, $m, $cfg, $in, $s, $jetzt) {
-            list($f) = rn_kabel_entscheiden($w, $m, $cfg, $in, rn_hf_alter($s, $jetzt), $n, $b, $jetzt);
+        $alter = rn_hf_alter($s, $jetzt);
+        if ($alter !== null && meld_anlauf(0, $alter, $jetzt, $laufzeit)) { $alter = null; }
+        $warnt = function ($n, $b) use ($w, $m, $cfg, $in, $alter, $jetzt) {
+            list($f) = rn_kabel_entscheiden($w, $m, $cfg, $in, $alter, $n, $b, $jetzt);
             return $f;
         };
         list($nacht, $bis) = rn_kabel_ruhe_heute($r, $jetzt, rn_ansage_k(), $warnt, $rh_merk);
-        list($faellig, $mn) = rn_kabel_entscheiden($w, $m, $cfg, $in, rn_hf_alter($s, $jetzt), $nacht, $bis, $jetzt);
-        $neu[(string) $nr] = $mn;
-        if (!$faellig) { continue; }
-        $gewarnt[] = $nr;
+        list($faellig, $mn) = rn_kabel_entscheiden($w, $m, $cfg, $in, $alter, $nacht, $bis, $jetzt);
+        $neu[$kn] = $mn;
+        $gesagt = !empty($mn['gesagt']);
+        if ($gesagt && (($nacht && !$faellig) || $w['zuhause'] !== '1' || $w['kabel'] !== '0' || $w['soc'] === '-' || $alter === null || $alter > rn_kabel_frist($cfg))) { continue; }
+        $weg = rn_meld_nachholen('kabel_vergessen:' . $kn, $faellig ? 2 : (int) $gesagt, $jetzt);
         $soc = (int) round((float) $w['soc']);
-        rn_melden('INFO', 'Kabel vergessen: ' . $f['name'] . ' steht zu Hause ohne Kabel (Akku ' . $soc . ' Prozent).');
-        $satz = rn_ansage_satz('kabel_vergessen', (string) $f['name'], $soc);
-        $tts = rn_tts($cfg);
-        if ($ansage && $tts['mode'] !== 'aus') {
-            rn_ansage_legen(array(array('schluessel' => 'kabel_vergessen:' . $nr, 'text' => $satz)), $jetzt);
+        if ($faellig) {
+            $weg = 'ma';
+            $gewarnt[] = $nr;
+            rn_melden('INFO', 'Kabel vergessen: ' . $f['name'] . ' steht zu Hause ohne Kabel (Akku ' . $soc . ' Prozent).');
         }
-        if (rn_ja($cfg, 'signal_kabel')) {
-            $mq = rn_hf_verbindung();
-            if ($mq !== null) {
-                rn_signal_senden($mq, $cfg, $satz, 'kabel');     // 2.1.43: Anlass fuer das gemeinsame Modul
-                $mq->close();
-            }
+        $satz = $weg === '' ? '' : rn_ansage_satz('kabel_vergessen', (string) $f['name'], $soc);
+        if ($ansage && strpos($weg, 'a') !== false) {
+            rn_ansage_legen(array(array('schluessel' => 'kabel_vergessen:' . $kn, 'text' => $satz)), $jetzt);
+        }
+        if (rn_ja($cfg, 'signal_kabel') && strpos($weg, 'm') !== false) {
+            rn_signal_senden(null, $cfg, $satz, 'kabel', 'kabel_vergessen:' . $kn);
         }
     }
-    if ($neu !== $alt) { rn_json_schreiben($d, $neu); }
+    if ($neu !== $da) { rn_merker_schreiben($d, $neu); }
     return $gewarnt;
 }
 
@@ -6435,14 +6500,39 @@ function rn_meld_aus_cfg($cfg)
  * meldung.php: Thema haus/meldung/<ordner>, Sperre 60 min je Anlass und Text, Bremse 10 je Stunde, Quittung - die
  * Verbindung $mqtt des Laufs wird nicht mehr gebraucht (der Parameter bleibt fuer die Aufrufer). $anlass: bl, csf, kabel,
  * vorklima. Rueckgabe die Lage (angenommen, abgelehnt, keine, ...) oder die Regel des Moduls (AUS, SPERRE, BREMSE, ...).
+ * Ohne $schluessel ist es ein Ereignis: Fehlt der Broker, reicht rn_signal_nachreichen() es nach.
  */
-function rn_signal_senden($mqtt, array $cfg, $text, $anlass = 'bl')
+function rn_signal_senden($mqtt, array $cfg, $text, $anlass = 'bl', $schluessel = null)
 {
-    $a = rn_meld_senden(array(array('schluessel' => $anlass . '|' . substr(md5((string) $text), 0, 10), 'anlass' => $anlass,
-                                    'text' => (string) $text)), $cfg);
+    $s = $schluessel === null ? $anlass . '|' . substr(md5((string) $text), 0, 10) : $schluessel;
+    $a = rn_meld_senden(array(array('schluessel' => $s, 'anlass' => $anlass, 'text' => (string) $text)), $cfg);
     if (!is_array($a)) { return 'aus'; }
     if ($a['regel'] !== '') { return $a['regel']; }
-    return (is_array($a['q']) && isset($a['q']['lage'])) ? (string) $a['q']['lage'] : 'gesendet';
+    $lage = (is_array($a['q']) && isset($a['q']['lage'])) ? (string) $a['q']['lage'] : 'gesendet';
+    if ($lage === 'kein_broker' && $schluessel === null) {
+        rn_ansage_warte(function ($alt) use ($s, $anlass, $text) {
+            return array(array($s => array('anlass' => $anlass, 'text' => (string) $text, 'zeit' => time())) + $alt, null);
+        }, 'signal_offen.json');
+    }
+    return $lage;
+}
+
+/** Ereignisse, die keinen Broker fanden, einen Tag lang nachreichen (Minutentakt). Rueckgabe: wie viele hinausgingen. */
+function rn_signal_nachreichen(array $cfg, $jetzt)
+{
+    $l = json_decode((string) @file_get_contents(meld_ort(rn_paths(false)['datadir'] . '/signal_offen.json')), true);
+    $fertig = array();
+    $n = 0;
+    foreach (is_array($l) ? $l : array() as $s => $e) {
+        $gilt = is_array($e) && isset($e['anlass'], $e['text'], $e['zeit']) && abs($jetzt - (int) $e['zeit']) < 86400;
+        if (rn_meld_nachholen($s, (int) $gilt, $jetzt) === '' && $gilt) { continue; }
+        $lage = $gilt ? rn_signal_senden(null, $cfg, $e['text'], $e['anlass'], $s) : '';
+        if ($lage === 'kein_broker') { continue; }
+        $fertig[$s] = 1;
+        $n += in_array($lage, array('angenommen', 'keine'), true) ? 1 : 0;
+    }
+    if ($fertig) { rn_ansage_warte(function ($alt) use ($fertig) { return array(array_diff_key($alt, $fertig), null); }, 'signal_offen.json'); }
+    return $n;
 }
 
 /**
@@ -6460,7 +6550,7 @@ function rn_signal_testmeldung(array $cfg)
 /**
  * V7-i (F4): die Protokollzeile zu den Meldewegen eines Anlasses (Rein).
  * $erg: 'mail' => true|false|null (null = nicht gewaehlt), 'signal' =>
- * gesendet|kein_broker|ungueltig|null, 'befehl' => true|false|null (exec).
+ * Rueckgabe von rn_signal_senden()|null, 'befehl' => true|false|null (exec).
  * Rueckgabe array(Stufe INFO|WARN, Text).
  */
 function rn_meldewege_text(array $erg)
@@ -6476,12 +6566,9 @@ function rn_meldewege_text(array $erg)
         }
     }
     if (array_key_exists('signal', $erg) && $erg['signal'] !== null) {
-        if ($erg['signal'] === 'gesendet') {
-            $teile[] = 'SignalBot gesendet';
-        } else {
-            $teile[] = 'SignalBot NICHT gesendet (' . $erg['signal'] . ')';
-            $warn = true;
-        }
+        $lagen = array('angenommen' => 'SignalBot gesendet', 'keine' => 'SignalBot gesendet, keine Quittung', 'kein_broker' => 'SignalBot folgt, sobald der Broker wieder da ist');
+        $teile[] = isset($lagen[$erg['signal']]) ? $lagen[$erg['signal']] : 'SignalBot NICHT gesendet (' . $erg['signal'] . ')';
+        if ($erg['signal'] !== 'angenommen') { $warn = true; }
     }
     if (array_key_exists('befehl', $erg) && $erg['befehl'] !== null) {
         $teile[] = $erg['befehl'] ? 'Befehl ausgefuehrt' : 'Befehl NICHT ausgefuehrt (siehe Zeile davor)';
@@ -6884,7 +6971,31 @@ function rn_benachrichtigen($schwere, $text)
     $aus = (string) $rn_ai[0] . ' ' . (string) $rn_ai[1];
     fclose($rohr[1]);
     fclose($rohr[2]);
-    return array(rn_proc_abwarten($pr, 1) === 0, substr(trim(preg_replace('/\s+/', ' ', $aus)), 0, 200));
+    return array(in_array(rn_proc_abwarten($pr, 1), array(0, 124, 137), true) && strpos($aus, 'ABLEGEN') !== false, substr(trim(preg_replace('/\s+/', ' ', $aus)), 0, 200));
+}
+
+/** Eine Benachrichtigung ($neu: Schwere, Text), die sich ablegen laesst oder wiederkommt: nach einer Minute, dann in doppelten Abstaenden bis 15 Minuten,
+ *  hoechstens zwoelf Stunden lang. Ohne $neu in jedem Takt. */
+function rn_glocke($neu = null)
+{
+    $f = rn_paths(false)['datadir'] . '/glocke_offen.json';
+    $alt = meld_merker_lesen($f);
+    $offen = (array) json_decode($alt, true);
+    if ($neu) { $offen[] = array($neu[0], $neu[1], time(), 0); }
+    $noch = array();
+    $fehl = false;
+    foreach ($offen as $e) {
+        list($schwere, $text, $seit, $zuletzt) = $e;
+        $jetzt = time();
+        if ($fehl || abs($jetzt - $zuletzt) < min(900, max(60, $zuletzt - $seit))) {
+            $noch[] = $e;
+        } elseif ($jetzt - $seit <= 43200 && !rn_benachrichtigen($schwere, $text)[0]) {
+            $fehl = true;
+            $noch[] = array($schwere, $text, $seit, $jetzt);
+        }
+    }
+    $text = $noch ? (string) json_encode($noch, JSON_INVALID_UTF8_SUBSTITUTE) : '';
+    if ($text !== $alt) { meld_merker_schreiben($f, $text, 0600); }
 }
 
 /** Die Sitzungszeile eines Fahrzeugs als Feld (32 Felder), ohne etwas anzulegen. */
@@ -6991,8 +7102,8 @@ function rn_vorklima_takt(array $cfg, array $f, array $c, $jetzt, array &$merk)
         $satz = sprintf(rn_t('VORKLIMA.GESCHEITERT'), $f['name']);
         rn_melden('WARN', 'Vorklimatisierung ' . $f['name'] . ' gescheitert - aufgegeben nach '
             . RN_VORKLIMA_VERSUCHE . ' Versuchen (hoechstens zwei acnow je Abfahrt).');
-        rn_benachrichtigen(3, $satz);
-        $m['signal_offen'] = (rn_ja($cfg, 'signal_bl') || rn_ja($cfg, 'signal_csf')) ? 1 : 0;
+        rn_glocke(array(3, $satz));
+        rn_signal_senden(null, $cfg, $satz, 'vorklima');
     }
     $merk['vorklima'][$nr] = $m;
     unset($wert_vorher);
@@ -7014,6 +7125,8 @@ function rn_takt_lauf($skript)
     /* 2.1.25: Sammelthemen und Kabel-Warnung, je fuer sich abgesichert: Sie halten den Takt nicht an. */
     try { $aus['haus_fahrzeug'] = rn_hf_takt($cfg); } catch (Exception $e) { rn_melden_stuendlich('WARN', 'haus/fahrzeug: ' . get_class($e)); }
     try { $aus['kabel'] = rn_kabel_takt($cfg); } catch (Exception $e) { rn_melden_stuendlich('WARN', 'Kabel vergessen: ' . get_class($e)); }
+    rn_glocke();
+    try { rn_signal_nachreichen($cfg, time()); } catch (Exception $e) { rn_melden_stuendlich('WARN', 'SignalBot: ' . get_class($e)); }
     rn_hf_lauschen_starten($cfg, $skript, time());
     $bruecke = rn_ja($cfg, 'befehle_mqtt_ein') || is_dir(rn_paths(false)['datadir'] . '/befehle');
     if ($bruecke && rn_bruecke_laden()) {
@@ -7029,7 +7142,7 @@ function rn_takt_lauf($skript)
     $aus['leser'] = rn_haus_abnehmer_starten($cfg, $skript);
     $jetzt = time();
     $c = rn_haus_quellen();
-    $merk = rn_json_lesen(rn_vorklima_datei());
+    $merk = rn_merker_lesen(rn_vorklima_datei());
     $alt = isset($merk['wert']) && is_array($merk['wert']) ? $merk['wert'] : array();
     $senden = array();
     $nummern = rn_vorklima_nummern($cfg);
@@ -7047,7 +7160,7 @@ function rn_takt_lauf($skript)
     }
     /* Ankunft (E-E2): je Flanke genau einmal, gedrosselt. */
     if (rn_ankunft_quellen($cfg) && (string) $cfg['username'] !== '' && (string) $cfg['password'] !== '') {
-        $ank = rn_json_lesen(rn_paths()['datadir'] . '/ankunft.json');
+        $ank = rn_merker_lesen(rn_paths()['datadir'] . '/ankunft.json');
         foreach (rn_ankunft_quellen($cfg) as $nr => $t) {
             $fl = isset($c['ankunft'][(string) $nr]['nr']) ? (int) $c['ankunft'][(string) $nr]['nr'] : 0;
             $e = isset($ank[(string) $nr]) && is_array($ank[(string) $nr]) ? $ank[(string) $nr] : array('aus' => $fl, 'letzte' => 0);
@@ -7068,35 +7181,19 @@ function rn_takt_lauf($skript)
             $aus['ankunft'][$nr] = $was;
             $ank[(string) $nr] = $e;
         }
-        rn_json_schreiben(rn_paths()['datadir'] . '/ankunft.json', $ank);
+        rn_merker_schreiben(rn_paths()['datadir'] . '/ankunft.json', $ank);
     }
     if ($vorklima) {
-        rn_json_schreiben(rn_vorklima_datei(), $merk);
+        rn_merker_schreiben(rn_vorklima_datei(), $merk);
     }
-    /* Vorklima bei jedem Wechsel senden - eine Sitzung je Takt hoechstens, nur mit Broker.
-     * 2.1.23 (Fremdpruefung D2): auch fuer eine noch offene SignalBot-Meldung. Scheiterte die Verbindung genau im
-     * Takt des Aufgebens, blieb signal_offen stehen, und $senden war im naechsten Takt leer: die Meldung ging erst mit
-     * dem naechsten Wechsel von Vorklima hinaus, also meist nach der Abfahrt. */
-    $signal_offen = false;
-    foreach (rn_fahrzeuge($cfg) as $f) {
-        if (!empty($merk['vorklima'][(string) (int) $f['nr']]['signal_offen'])) { $signal_offen = true; }
-    }
-    if (($senden || $signal_offen) && class_exists('Bluerhinos\\phpMQTT') && function_exists('mqtt_connectiondetails')) {
+    /* Vorklima bei jedem Wechsel senden - eine Sitzung je Takt hoechstens, nur mit Broker. */
+    if ($senden && class_exists('Bluerhinos\\phpMQTT') && function_exists('mqtt_connectiondetails')) {
         $b = mqtt_connectiondetails();
         if (is_array($b) && !empty($b['brokerhost'])) {
             $mq = new Bluerhinos\phpMQTT($b['brokerhost'], $b['brokerport'], uniqid('rn_takt_'));
             if ($mq->connect(true, null, $b['brokeruser'], $b['brokerpass'])) {
                 foreach ($senden as $name => $w) {
                     rn_mqtt_senden($mq, $name, 'Vorklima', $w);
-                }
-                /* SignalBot: "Vorklimatisierung gescheitert" (3.3), einmal je Kennung. */
-                foreach (rn_fahrzeuge($cfg) as $f) {
-                    $nr = (string) (int) $f['nr'];
-                    if (!empty($merk['vorklima'][$nr]['signal_offen'])) {
-                        rn_signal_senden($mq, $cfg, sprintf(rn_t('VORKLIMA.GESCHEITERT'), $f['name']), 'vorklima');     // 2.1.43
-                        $merk['vorklima'][$nr]['signal_offen'] = 0;
-                        rn_json_schreiben(rn_vorklima_datei(), $merk);
-                    }
                 }
                 $mq->close();
             }
@@ -7111,8 +7208,8 @@ if (!function_exists('rn_meld_block')) {
  *
  * Auftrag des Hausherrn 23.11.2026, Entscheidungen 23./24.11.2026: dieselben Anlaesse wie die Ansage, eigener Haken je
  * Anlass, ab Werk aus; Sperre, Bremse und Versand im Modul. Die Erkennung laeuft auch ohne Ausgabeart, wenn eine Meldung
- * eingeschaltet ist (rn_meld_aktiv()), und legt einen Anlass hin, wenn Ansage ODER Meldung ihn will
- * (rn_meld_will()); der Sender trennt die Wege wieder (rn_meld_nur_ansage()).
+ * eingeschaltet ist, und legt einen Anlass hin, wenn Ansage ODER Meldung ihn will;
+ * der Sender trennt die Wege wieder.
  */
 
 /** Die meldbaren Anlaesse: Name => Beschriftung (dieselben wie die Ansage). */
@@ -7142,44 +7239,10 @@ function rn_meld_block($cfg = null)
     return $b;
 }
 
-/** Die Beanstandungen eines gespeicherten Blocks (leer = gueltig). */
-function rn_meld_bean($cfg = null)
-{
-    if ($cfg === null) { $cfg = rn_config_read(false); }
-    list(, $f) = meld_block(rn_meld_aus_cfg($cfg), rn_meld_anlaesse(), rn_meld_haken_vorgabe());
-    return $f;
-}
-
-/** Ist irgendein Anlass zur Meldung eingeschaltet? Dann laeuft die Erkennung auch ohne Ausgabeart. */
-function rn_meld_aktiv($cfg = null)
-{
-    return meld_irgendein_an(rn_meld_block($cfg));
-}
-
-/** Will die Ansage ODER die Meldung diesen Anlass? */
-function rn_meld_will($a, $cfg = null)
-{
-    if ($cfg === null) { $cfg = rn_config_read(false); }
-    return rn_ansage_anlass_sprache($a, $cfg) || meld_anlass_an(rn_meld_block($cfg), (string) $a);
-}
-
 /** Der Kontext des Moduls: Datenordner (data/plugins/<ordner>, daraus der Absender) und Texte - wie bei der Ansage. */
 function rn_meld_k()
 {
     return rn_ansage_k();
-}
-
-/** Fuer die Ansage nur Eintraege, deren Ansage-Haken gesetzt ist; ein Eintrag ohne bekannten Anlass bleibt wie bisher. */
-function rn_meld_nur_ansage(array $l, $cfg = null)
-{
-    if ($cfg === null) { $cfg = rn_config_read(false); }
-    $anl = rn_meld_anlaesse();
-    $aus = array();
-    foreach ($l as $e) {
-        if (is_array($e) && array_key_exists(meld_anlass_von($e), $anl) && !rn_ansage_anlass_sprache(meld_anlass_von($e), $cfg)) { continue; }
-        $aus[] = $e;
-    }
-    return $aus;
 }
 
 /** Die Eintraege an SignalBot melden. Protokoll: eine Zeile, wenn gesendet oder gescheitert (nie der Text). */
@@ -7195,6 +7258,19 @@ function rn_meld_senden(array $l, $cfg = null)
     return $a;
 }
 
+/** Fiel eine Stoerung in die Sperre und haelt sie an: die Wege, auf denen sie jetzt noch einmal zu legen ist (meld_nachholen()). */
+function rn_meld_nachholen($s, $stand, $jetzt)
+{
+    if (!function_exists('meld_nachholen')) { return ''; }
+    $d = rn_paths(false)['datadir'];
+    return meld_nachholen($s, $stand, $jetzt, $d, function () use ($d, $s) {
+        $c = rn_config_read(false);
+        $a = (string) strtok($s, '|:');
+        return array('block' => rn_meld_block($c), 'm' => rn_meld_block($c)['sperre_min'], 'a' => rn_ansage_regeln($c)['sperre_min'], 'ordner' => $d,
+            'anlass' => $a === 'kabel_vergessen' ? 'kabel' : $a, 'ansage' => rn_ja($c, 'ansage_' . $a) && ansage_hoerbar(rn_tts($c), rn_ansage_regeln($c), rn_ansage_k()));
+    });
+}
+
 /** Der Knopf "Testmeldung senden": array(angenommen, Satz). Geht an Haken, Sperre und Bremse vorbei. */
 function rn_meld_test()
 {
@@ -7203,19 +7279,4 @@ function rn_meld_test()
     return $r;
 }
 
-/** Der Block im Einstellungsformular (unter den Ansage-Regeln, im selben Formular), mit Lage und Knopf. */
-function rn_meld_form_html($cfg = null)
-{
-    if ($cfg === null) { $cfg = rn_config_read(false); }
-    $e = function ($s) { return htmlspecialchars((string) $s, ENT_QUOTES, 'UTF-8'); };
-    $k = rn_meld_k();
-    $o = array();
-    $o[] = '<h3>' . $e(meld_t('TITEL', $k)) . '</h3>';
-    $o[] = meld_formular_html(rn_meld_block($cfg), rn_meld_anlaesse(), array(), $k);
-    list(, $lage) = meld_pruefzeile(rn_meld_block($cfg), rn_meld_bean($cfg), $k);
-    $o[] = '<div class="sm-hilfe">' . $e(meld_t('F_TEST', $k) . ' ' . $lage) . '</div>';
-    $o[] = '<div class="sm-knopfreihe"><button data-role="none" class="sm-btn sm-b-aktion" type="submit" name="meld_test" value="1">'
-         . $e(meld_t('K_TEST', $k)) . '</button></div>';
-    return implode("\n", $o) . "\n";
-}
 }

@@ -1,6 +1,6 @@
 # LoxBerry-Plugin: Renault NG
 
-Version 2.1.48 · LoxBerry ab 3.0 · PHP 7.4 und 8.x · an keiner Anlage gemessen
+Version 2.1.49 · LoxBerry ab 3.0 · PHP 7.4 und 8.x · an keiner Anlage gemessen
 
 Verbindet Renault-Elektrofahrzeuge (Zoe PH1/PH2, Twingo Electric u. a.) mit dem
 Loxone Miniserver – über den LoxBerry. Batteriestand, Reichweite, Ladestatus,
@@ -13,6 +13,20 @@ das seinerseits auf [ZoePHP](https://github.com/db-EV/ZoePHP) von db-EV
 aufbaut. Apache-Lizenz 2.0; die Liste der Änderungen steht in `NOTICE`.
 
 ---
+
+## Neu in 2.1.49
+
+- **„Kabel vergessen“ nur noch mit frischem Stand:** Die Warnung wartet auf einen Abruf, der seit dem Start des LoxBerry gelungen ist und höchstens drei Abrufabstände zurückliegt, mindestens gilt eine Stunde. Bisher warnte das Plugin nach dem Hochfahren mit dem letzten Stand von vorher, auch wenn das Kabel inzwischen steckte.
+- Wird die Warnung „Kabel vergessen“ ausgeschaltet und später wieder eingeschaltet, kommt sie, sobald das Auto wieder ohne Kabel zu Hause steht. Bisher blieb sie unter Umständen aus, weil eine Warnung von früher noch als gemeldet galt.
+- **Speicherkarte voll oder schreibgeschützt:** „Kabel vergessen“ kommt auch dann nur einmal, die Vorklimatisierung bleibt bei ihren drei Versuchen je Abfahrt, und eine Ankunft löst einen einzigen Abruf aus. Bisher wiederholte das Plugin all das jede Minute.
+- **„Laden beendet“ nur für die laufende Ladung:** Ob das Auto lädt, merkt sich das Plugin jetzt auch bei ausgeschalteter Meldung. Bisher meldete das Einschalten unter Umständen eine Ladung, die Tage zurücklag, und verpasste das Ende der gerade laufenden. Fehlt der Ladestatus in einer einzelnen Antwort von Renault, gilt die Ladung nicht mehr als beendet; „Laden beendet“ und „Akkustand erreicht“ kommen dadurch nicht doppelt, und die Ladekosten werden nicht mehr in zwei Ladungen aufgeteilt.
+- Die Ansage, dass der Abruf gestört ist, verlangt drei gescheiterte Abrufe hintereinander ohne Unterbrechung. Fehlschläge von vor einer Pause oder einem Neustart zählen nicht mehr mit. Eine gescheiterte Anmeldung bei Renault zählt jetzt als gescheiterter Abruf; bisher blieb die Ansage aus, wenn etwa das Kennwort geändert worden war.
+- **Ansagen und SignalBot:** Steht dieselbe Meldung mehrfach in der Warteliste, geht sie nur einmal hinaus. Was während einer laufenden Ansage dazukommt, geht gleich danach hinaus und bleibt nicht liegen. Ist der Abruf bald nach einer Störung erneut gestört und hält das an, kommt die zweite Ansage, sobald die Sperre („Dieselbe Ansage höchstens einmal in“) vorbei ist; bisher blieb sie aus. Ist der MQTT-Broker gerade nicht erreichbar, werden die Meldungen über SignalBot nachgereicht, sobald er wieder da ist: „Kabel vergessen“, solange das Auto ohne Kabel zu Hause steht, „Akkustand erreicht“, „Laden beendet“ und die Vorklimatisierung bis zu einem Tag lang. Bisher gingen sie verloren. Wird eine Meldung eingeschaltet, während die Störung schon besteht, kommt sie nach der üblichen Wartezeit einmal; bisher blieb sie aus.
+- **Fahrzeug mit neuer Nummer:** Rückt ein Fahrzeug auf eine andere Nummer, weil davor eines ausgetragen oder eingefügt wurde, geht mit, was für dieses Fahrzeug schon gemeldet ist. Bisher kam die Meldung noch einmal, oder die des neuen Fahrzeugs blieb aus.
+- **Haken aus, während eine Meldung auf den Broker wartet:** Wird bei SignalBot nur der Haken „Kabel vergessen“ ausgeschaltet und die Ansage eingeschaltet, sagt das Plugin die Warnung jetzt an. Bisher blieb es dann still.
+- **Benachrichtigung im LoxBerry geht nicht verloren:** Lässt sich die Meldung über eine gescheiterte Vorklimatisierung gerade nicht im Benachrichtigungszentrum ablegen, versucht das Plugin es bis zu zwölf Stunden lang erneut. Bisher entfiel sie.
+- **Healthcheck bei voller oder gesperrter Speicherkarte:** Lassen sich Daten- oder Konfigurationsordner des Plugins nicht beschreiben, nennt der Healthcheck das jetzt als Warnung.
+- **LoxBerry-Benachrichtigung geht nicht mehr verloren:** Nimmt der Webserver des LoxBerry sie gerade nicht an, etwa kurz nach einem Stromausfall, versucht es das Plugin später erneut.
 
 ## Neu in 2.1.48
 

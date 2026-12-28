@@ -307,6 +307,18 @@ function rn_ausfall_senden($mqtt, array $autos, $grund)
     renault_log('INFO', 'Anmeldung gescheitert (' . $grund . ') - je Fahrzeug ok = 0 und das Lebenszeichen gesendet.');
 }
 
+/** Die Ansagen eines Laufs, je Anlass eine Protokollzeile. Ein Fehler hier haelt den Abruf nicht auf. */
+function rn_ansage_protokoll(array $cfg, array $f, $erfolg, array $s)
+{
+    try {
+        foreach (rn_ansage_lauf($cfg, $f, $erfolg, $s) as $an) {
+            renault_log($an['stufe'], 'Ansage ' . $an['anlass'] . ' (Fahrzeug ' . (int) $f['nr'] . '): ' . $an['kurz']);
+        }
+    } catch (\Throwable $e) {
+        renault_log('ERROR', 'Ansage: ' . get_class($e));
+    }
+}
+
 /* ==================================================================
  * BEFEHLE - vor der Abrufbremse, siehe Kopf dieser Datei
  *
@@ -340,6 +352,7 @@ $rn_am = rn_anmelden($rn_cfg);
 if (!$rn_am[0]) {
     if ($rn_ist_cron) {
         rn_ausfall_senden($rn_mqtt, $rn_mit_vin, $rn_am[3]);
+        foreach ($rn_mit_vin as $rn_f) { rn_ansage_protokoll($rn_cfg, $rn_f, false, array_fill(0, 32, '')); }
     }
     if ($rn_mqtt !== null) { $rn_mqtt->close(); }
     if ($rn_befehl_ok === null) { $rn_http_status = 502; }
@@ -770,12 +783,15 @@ foreach ($rn_mit_vin as $rn_f) {
                 list($rn_ws, $rn_wt) = rn_meldewege_text($rn_wege);
                 renault_log($rn_ws, 'Akkustand ' . $rn_schwelle . ' % erreicht (' . $rn_name . ') - ' . $rn_wt . '.');
             }
-        } elseif ($rn_s[5] === 'Y' && $rn_s[10] != 1) {
+        } elseif ($rn_s[5] === 'Y' && is_numeric($rn_s[10]) && $rn_s[10] != 1) {
             $rn_s[5] = 'N';
         }
     }
-    if ($rn_erfolg && ($rn_cfg['mail_csf'] === 'Y' || $rn_cfg['exec_csf'] !== '' || $rn_cfg['signal_csf'] === 'Y')) {
-        if ($rn_s[6] === 'Y' && $rn_s[10] != 1) {
+    /* Feld 6 laeuft auch ohne eingeschalteten Weg mit: sonst meldete das Einschalten eine laengst vergangene Ladung.
+     * Eine Antwort ohne Ladestatus sagt nichts ueber das Ladeende. */
+    if ($rn_erfolg && is_numeric($rn_s[10])) {
+        if ($rn_s[6] === 'Y' && $rn_s[10] != 1
+            && ($rn_cfg['mail_csf'] === 'Y' || $rn_cfg['exec_csf'] !== '' || $rn_cfg['signal_csf'] === 'Y')) {
             $rn_text = rn_t('MELDUNG.LADEN_BEENDET') . ' (' . $rn_name . ')' . "\n"
                      . rn_t('MELDUNG.AKKUSTAND') . ': ' . $rn_s[12] . ' %' . "\n"
                      . rn_t('MELDUNG.REICHWEITE') . ': ' . $rn_s[14] . ' km' . "\n"
@@ -796,25 +812,18 @@ foreach ($rn_mit_vin as $rn_f) {
                 list($rn_ws, $rn_wt) = rn_meldewege_text($rn_wege);
                 renault_log($rn_ws, 'Ladung beendet (' . $rn_name . ') - ' . $rn_wt . '.');
             }
+        } else {
+            $rn_s[6] = ($rn_s[10] == 1) ? 'Y' : 'N';
         }
-        $rn_s[6] = ($rn_s[10] == 1) ? 'Y' : 'N';
     }
 
     /* ---- Sprachausgabe (Nr. 36 b, seit 2.1.16) ----
      * Nach den Meldungen und vor dem Zwischenspeicher: der eigene Stand liegt in
      * ansage_stand.json. Ins Protokoll kommen Anlass, Fahrzeugnummer und die Kurzform
-     * des Ergebnisses - nie der Text, nie ein Token. Ein Fehler hier haelt den Abruf
-     * nicht auf. */
-    try {
-        /* 2.1.23: das 404 notFound zaehlt nicht als Ausfall - keine Ansage dafuer (rn_kd_schritt()). 2.1.40: der
-         * Datenschutzmodus im Fahrzeug ebenso (rn_ds_schritt()). */
-        foreach (($rn_kd_art === 'notfound' || $rn_kd_art === 'privat' ? array() : rn_ansage_lauf($rn_cfg, $rn_f, $rn_erfolg, $rn_s)) as $rn_an) {
-            renault_log($rn_an['stufe'], 'Ansage ' . $rn_an['anlass'] . ' (Fahrzeug ' . (int) $rn_f['nr']
-                . '): ' . $rn_an['kurz']);
-        }
-    } catch (\Throwable $rn_ae) {
-        renault_log('ERROR', 'Ansage: ' . get_class($rn_ae));
-    }
+     * des Ergebnisses - nie der Text, nie ein Token.
+     * 2.1.23: das 404 notFound zaehlt nicht als Ausfall - keine Ansage dafuer (rn_kd_schritt()). 2.1.40: der
+     * Datenschutzmodus im Fahrzeug ebenso (rn_ds_schritt()). */
+    if ($rn_kd_art !== 'notfound' && $rn_kd_art !== 'privat') { rn_ansage_protokoll($rn_cfg, $rn_f, $rn_erfolg, $rn_s); }
 
     /* ---- Aufzeichnung ---- */
     if ($rn_erfolg && $rn_cfg['save_in_db'] === 'Y') {
@@ -887,8 +896,8 @@ foreach ($rn_mit_vin as $rn_f) {
         /* 3.1 Heimzone (E-E1 B) und E-E2 Ladekosten. Die Heimkoordinaten gehen
          * nie ins Protokoll, nie an MQTT. */
         list($rn_zh, $rn_ent) = rn_zuhause($rn_cfg, $rn_s[17], $rn_s[18], $rn_s[29], $rn_s[30], $rn_ph);
-        $rn_ladung = rn_ladung_fortschreiben($rn_cfg, (int) $rn_f['nr'], $rn_s[10] == 1, (int) $rn_s[30],
-            $rn_s[12], $rn_ph !== '1' ? $rn_s[13] : null, $rn_zh);
+        $rn_ladung = !is_numeric($rn_s[10]) ? null : rn_ladung_fortschreiben($rn_cfg, (int) $rn_f['nr'], $rn_s[10] == 1,
+            (int) $rn_s[30], $rn_s[12], $rn_ph !== '1' ? $rn_s[13] : null, $rn_zh);
         if (is_array($rn_ladung)) {
             renault_log('INFO', 'Ladung beendet (' . $rn_name . '): ' . ($rn_ladung['kwh'] >= 0
                 ? round($rn_ladung['kwh'], 2) . ' kWh in den Akku' : 'Energie nicht bestimmbar') . ', Kosten '

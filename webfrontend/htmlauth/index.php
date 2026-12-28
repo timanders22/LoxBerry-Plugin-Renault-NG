@@ -641,10 +641,7 @@ if (isset($_POST['speichern'])) {
              * nur bei geaenderten Zugangsdaten (rn_konto_geaendert()).
              * is_file davor: das @ ruft trotzdem einen gesetzten Fehler-Aufnehmer. */
             $rn_verworfen = array();
-            foreach (rn_session_verwerfen($rn_cfg, $neu) as $rn_snr) {
-                $rn_sd = $rn_p['datadir'] . '/session' . ($rn_snr > 1 ? (string) $rn_snr : '');
-                if (is_file($rn_sd)) { @unlink($rn_sd); $rn_verworfen[] = sprintf(rn_t('TEXT.H_FAHRZEUG_NR'), $rn_snr); }
-            }
+            foreach (rn_sitzungen_umstellen($rn_cfg, $neu) as $rn_snr) { $rn_verworfen[] = sprintf(rn_t('TEXT.H_FAHRZEUG_NR'), $rn_snr); }
             if (rn_konto_geaendert($rn_cfg, $neu)) {
                 if (is_file($rn_p['anmeldung'])) { @unlink($rn_p['anmeldung']); }
                 renault_log('INFO', 'Zugangsdaten geaendert - die Anmeldung wird beim naechsten Abruf neu geholt.');
@@ -1000,10 +997,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['rn_zurueck'])) {
              * bei geaenderten Zugangsdaten bzw. Fahrzeugen (rn_konto_geaendert(), rn_session_verwerfen()).
              * Und dem Anwender wird gesagt, was mit dem Abruf geschieht: einen Dienst zum Nachziehen gibt es
              * nicht, den Takt macht der Cron. */
-            foreach (rn_session_verwerfen($jetzt, $neu) as $rn_snr) {
-                $rn_sd = $rn_p['datadir'] . '/session' . ($rn_snr > 1 ? (string) $rn_snr : '');
-                if (is_file($rn_sd)) { @unlink($rn_sd); }
-            }
+            rn_sitzungen_umstellen($jetzt, $neu);
             if ((rn_konto_geaendert($jetzt, $neu) || rn_api_schluessel_geaendert($jetzt, $neu))     // 2.1.35: auch die App-Schluessel
                 && is_file($rn_p['anmeldung'])) {
                 @unlink($rn_p['anmeldung']);

@@ -179,7 +179,7 @@ function rn_test_selbstpruefung($cfg, $broker, $voll = true)
     $z[] = array(rn_t('SCHAUBILD.PRUEFUNG'), $sb_ok, $sb_satz);
     /* Vorklimatisierung (3.2): Kennung, Versuche, Vorklima je gewaehltes Fahrzeug. */
     if ($cfg['vorklima_ein'] === 'Y') {
-        $merk = rn_json_lesen($p['datadir'] . '/vorklima.json');
+        $merk = rn_merker_lesen(rn_vorklima_datei());
         foreach (rn_vorklima_nummern($cfg) as $vnr) {
             $f = rn_fahrzeug($vnr, $cfg);
             if (!$f) { continue; }
